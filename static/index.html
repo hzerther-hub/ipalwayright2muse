@@ -168,7 +168,9 @@ label.sw{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-
         <select id="upstreamSelect" style="margin-top:5px;width:100%"></select>
       </label>
       Muse 可用地区<br><code id="regions">US / CA / JP / SG / MX / AU</code><br>
-      面板 <code>127.0.0.1:18611</code>
+      面板 <code>127.0.0.1:18611</code><br>
+      <span id="freshStamp" style="color:var(--muted);font-size:11px">更新于 —</span><br>
+      <button class="btn" id="refreshNow" style="margin-top:8px;width:100%">刷新当前页</button>
     </div>
   </aside>
 
@@ -397,12 +399,72 @@ function renderPurchaseLinks() {
     '<div class="hint">iKuuu 域名经常变动，以客户端内公告为准。</div>';
 }
 
+/* ---------- 自动刷新 ----------
+   面板是长期开着的监控页。如果只在打开时取一次数据，标签页会一直停在
+   打开那一刻的结论上——看着像实时，其实早就过期了，误判就是这么来的。
+   所以当前页定时重取，并在侧栏标出数据时间。选点目录不自动刷新：
+   那要真去供应商站点重新抓一遍。 */
+const AUTO_TICK_MS = 15000;
+const AUTO_GAP = { exit: 180000, guarantee: 60000, hop: 60000, service: 60000 };
+const NO_AUTO = ['catalog', 'login'];
+let autoTimer = null;
+const lastFetchAt = {};
+
+function markFresh(view) {
+  lastFetchAt[view] = Date.now();
+  const stamp = document.getElementById('freshStamp');
+  if (!stamp) return;
+  const t = new Date(lastFetchAt[view]);
+  stamp.textContent = '更新于 ' + t.toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+/* 保证页的自动刷新只读快照：POST /api/guarantee/check 会重跑四层实测、
+   还带执行副作用（实测到出口不符就停用账号），不能拿来做定时任务。
+   服务端看门狗本来就每 3 分钟跑一次，页面读它的结果就够了。 */
+async function loadGuaranteeSnapshot() {
+  const card = $('#guarCard');
+  const wd = $('#guarWatchdog');
+  const links = $('#guarLinks');
+  try {
+    const snap = await api('/api/guarantee');
+    const report = snap.latest;
+    if (report) {
+      card.innerHTML = guaranteeHtml(report);
+      links.innerHTML = linksHtml(report.vendor_links);
+    }
+    wd.innerHTML = watchdogHtml(snap);
+  } catch (e) {
+    card.innerHTML = '<div class="err">核验状态读取失败：' + esc(e.message) + '</div>';
+  }
+}
+
+function startAutoRefresh() {
+  if (autoTimer) clearInterval(autoTimer);
+  autoTimer = setInterval(() => {
+    if (document.hidden) return;              // 标签页不可见时不打扰外部服务
+    const active = document.querySelector('#nav button.active');
+    const view = active ? active.dataset.view : 'exit';
+    if (NO_AUTO.indexOf(view) >= 0) return;
+    const gap = AUTO_GAP[view] || AUTO_TICK_MS;
+    if (Date.now() - (lastFetchAt[view] || 0) < gap) return;
+    if (view === 'guarantee') {
+      loadGuaranteeSnapshot().then(() => markFresh(view)).catch(() => {});
+      return;
+    }
+    refreshCurrentView();
+  }, AUTO_TICK_MS);
+}
+
 function refreshCurrentView() {
   const active = document.querySelector('#nav button.active');
   const view = active ? active.dataset.view : 'exit';
   const loaders = { exit: loadExit, guarantee: loadGuarantee, login: refreshLogin,
                     catalog: loadCatalog, hop: loadHop, service: loadServices };
-  (loaders[view] || loadExit)();
+  const fn = loaders[view] || loadExit;
+  const p = fn();
+  if (p && typeof p.then === 'function') {
+    p.then(() => markFresh(view)).catch(() => {});
+  }
 }
 
 async function api(path, opts) {
@@ -426,9 +488,7 @@ document.querySelectorAll('#nav button').forEach(btn => {
     btn.classList.add('active');
     const view = document.getElementById('view-' + btn.dataset.view);
     view.classList.add('active');
-    const loaders = { exit: loadExit, guarantee: loadGuarantee, login: refreshLogin,
-                      catalog: loadCatalog, hop: loadHop, service: loadServices };
-    (loaders[btn.dataset.view] || (() => {}))();
+    refreshCurrentView();      // 走统一入口，切页也会刷新「更新于」时间戳
   });
 });
 
@@ -1314,7 +1374,12 @@ function bindSvcButtons() {
 
 /* ---------- boot ---------- */
 $('#regions').textContent = 'US / CA / JP / SG / MX / AU';
-loadUpstreams().then(loadExit);
+loadUpstreams()
+  .then(() => loadExit())
+  .then(() => markFresh('exit'))
+  .catch(() => {});
+startAutoRefresh();
+$('#refreshNow').addEventListener('click', () => refreshCurrentView());
 </script>
 </body>
 </html>
