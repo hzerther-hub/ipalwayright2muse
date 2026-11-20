@@ -268,10 +268,11 @@ label.sw{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-
           <tbody><tr><td colspan="7"><span class="spin"></span> 抓取中…</td></tr></tbody>
         </table></div>
         <div class="note">
-          购买入口：<a href="https://www.ipdeep.cn/locations/jp-proxy" target="_blank" rel="noopener">日本节点</a> ·
-          <a href="https://www.ipdeep.cn/static-residence" target="_blank" rel="noopener">静态住宅目录</a> ·
-          <a href="https://www.ipdeep.cn/static-proxy-deals" target="_blank" rel="noopener">优惠页</a> ·
-          <a href="https://www.ipdeep.cn/" target="_blank" rel="noopener">供应商官网</a>
+          购买入口：<a href="https://www.ipdeep.com/locations/jp-proxy" target="_blank" rel="noopener">日本节点</a> ·
+          <a href="https://www.ipdeep.com/static-residence" target="_blank" rel="noopener">静态住宅目录</a> ·
+          <a href="https://www.ipdeep.com/static-proxy-deals" target="_blank" rel="noopener">优惠页</a> ·
+          <a href="https://user.ipdeep.com/residential-proxies?language=zh" target="_blank" rel="noopener">账号后台</a> ·
+          <a href="https://www.ipdeep.com/" target="_blank" rel="noopener">供应商官网</a>
         </div>
       </div>
     </section>
@@ -286,8 +287,9 @@ label.sw{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-
         <div class="note" style="margin-top:0">
           链路是 <b style="color:var(--text)">客户端 → 链式中继 → iKuuu 跳板 → IPDEEP 静态住宅</b>，
           后两段都要付费：
-          <a href="https://www.ipdeep.cn/locations/jp-proxy" target="_blank" rel="noopener">日本静态住宅节点 ↗</a> ·
-          <a href="https://www.ipdeep.cn/static-proxy-deals" target="_blank" rel="noopener">静态代理优惠页 ↗</a> ·
+          <a href="https://www.ipdeep.com/locations/jp-proxy" target="_blank" rel="noopener">日本静态住宅节点 ↗</a> ·
+          <a href="https://www.ipdeep.com/static-proxy-deals" target="_blank" rel="noopener">静态代理优惠页 ↗</a> ·
+          <a href="https://user.ipdeep.com/residential-proxies?language=zh" target="_blank" rel="noopener">IPDEEP 账号后台 ↗</a> ·
           <a href="https://iKuuu.top" target="_blank" rel="noopener">iKuuu 跳板订阅 ↗</a>
           <div class="hint">iKuuu 域名经常变动，以客户端内公告为准。</div>
         </div>
@@ -383,9 +385,10 @@ function renderPurchaseLinks() {
       + esc(l.label) + ' ↗</a>');
   });
   const chain = [
-    ['日本静态住宅节点', 'https://www.ipdeep.cn/locations/jp-proxy'],
-    ['静态住宅目录', 'https://www.ipdeep.cn/static-residence'],
-    ['静态代理优惠页', 'https://www.ipdeep.cn/static-proxy-deals'],
+    ['日本静态住宅节点', 'https://www.ipdeep.com/locations/jp-proxy'],
+    ['静态住宅目录', 'https://www.ipdeep.com/static-residence'],
+    ['静态代理优惠页', 'https://www.ipdeep.com/static-proxy-deals'],
+    ['IPDEEP 账号后台', 'https://user.ipdeep.com/residential-proxies?language=zh'],
     ['iKuuu 跳板订阅', 'https://iKuuu.top'],
   ];
   const chainHtml = chain.map(c =>
@@ -1053,6 +1056,7 @@ function staticExitHtml(s) {
   // 采样失败 = 测不到，不等于出口有问题。两者的视觉必须分开，
   // 否则链路抖一下就会显示成「非静态」的红牌。
   const unmeasurable = !!s.unmeasurable;
+  const countryKnown = s.country_known !== false && !!s.country_code;
   let html = '<h3>静态海外 IP 校验（要求：静态 + 海外 + ' + esc(s.required_country) + '）</h3>';
   html += '<div class="health">';
   html += unmeasurable
@@ -1060,10 +1064,15 @@ function staticExitHtml(s) {
         + ((s.unique || []).join(' / ') || '无'))
     : chip(s.is_static ? 'pass' : 'fail', s.is_static ? '✓ 静态' : '✗ 非静态',
         s.sample_rounds + ' 次采样：' + ((s.unique || []).join(' / ') || '无'));
-  html += chip(s.is_overseas ? 'pass' : 'fail', s.is_overseas ? '✓ 海外' : '✗ 非海外',
-    s.country_code || '未知');
-  html += chip(s.country_ok ? 'pass' : 'fail', s.country_ok ? '✓ 国家合规' : '✗ 国家不符',
-    '需 ' + esc(s.required_country) + ' / 当前 ' + esc(s.country_code || '未知'));
+  if (countryKnown) {
+    html += chip(s.is_overseas ? 'pass' : 'fail', s.is_overseas ? '✓ 海外' : '✗ 非海外',
+      s.country_code);
+    html += chip(s.country_ok ? 'pass' : 'fail', s.country_ok ? '✓ 国家合规' : '✗ 国家不符',
+      '需 ' + esc(s.required_country) + ' / 当前 ' + esc(s.country_code));
+  } else {
+    // 查不到国家就是查不到，不能写成「不在海外」
+    html += chip('warn', '⚠ 地区未知', '需 ' + esc(s.required_country) + '（查不到出口国家）');
+  }
   if (s.configured_node && !unmeasurable) {
     html += chip(s.matches_configured_node ? 'pass' : 'warn',
       s.matches_configured_node ? '✓ 节点一致' : '⚠ 节点不一致', s.configured_node);

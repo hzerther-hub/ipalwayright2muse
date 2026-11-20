@@ -65,16 +65,26 @@ def main():
         rounds = se.get("sample_rounds") or 0
         samples = se.get("samples") or []
         unique = se.get("unique") or []
-        check("static_exit sampled the egress", len(samples) == rounds and rounds > 0,
+        country_known = se.get("country_known", bool(se.get("country_code")))
+        # 两次一致的观测就能证明静态，三次是锦上添花
+        measured = len(samples) >= 2
+        check("static_exit sampled the egress", measured and rounds > 0,
               "rounds=%d samples=%d" % (rounds, len(samples)))
-        # "static" means every sample returned the same address.
+        # "static" means every sample returned the same address, and we knew
+        # where that address is.
         check("static flag matches the samples",
-              bool(se.get("is_static")) == (len(samples) == rounds and len(unique) == 1),
-              "is_static=%s unique=%s" % (se.get("is_static"), unique))
+              bool(se.get("is_static")) == (measured and len(unique) == 1 and country_known),
+              "is_static=%s unique=%s known=%s" % (se.get("is_static"), unique, country_known))
         check("static_exit country requirement",
               bool(se.get("country_ok")) ==
-              (se.get("country_code") == se.get("required_country")),
+              (country_known and se.get("country_code") == se.get("required_country")),
               "cc=%s need=%s" % (se.get("country_code"), se.get("required_country")))
+        if se.get("unmeasurable"):
+            # 「测不到」不得被写成「不合规」——尤其不能说出口不在海外
+            check("unmeasurable is not accused of being non-compliant",
+                  not any("不在海外" in r or "国家不符" in r
+                          for r in (se.get("reasons") or [])),
+                  "reasons=%s" % (se.get("reasons") or []))
         if se.get("ok"):
             check("static_exit ok implies all checks pass",
                   bool(se.get("is_static")) and bool(se.get("is_overseas"))

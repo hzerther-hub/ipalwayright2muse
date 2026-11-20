@@ -10,12 +10,28 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ipdeep_pricing import MUSE_OK, fetch, find_trees  # noqa: E402
+from ipdeep_pricing import MUSE_OK, PORTAL, SITE, fetch, find_trees  # noqa: E402
 
 PAGES = [
-    "https://www.ipdeep.cn/static-residence",
-    "https://www.ipdeep.cn/static-proxy-deals",
+    SITE + "/static-residence",
+    SITE + "/static-proxy-deals",
 ]
+
+# 国名按国码固化，取的是厂商中文站自己的用词。
+#
+# 为什么不直接用 .com 站返回的国名：.com 的数据是英文，而且 CA 那行还留着
+# 没翻译的「加拿大」，同一张表里中英混排。国码是稳定的（IPDEEP 的国家节点
+# 码固定），国名跟着国码走，表格才一致；厂商改文案也不会把表格改乱。
+COUNTRY_ZH = {
+    "AU": "澳大利亚", "CA": "加拿大", "DE": "德国", "ES": "西班牙",
+    "FR": "法国", "GB": "英国", "HK": "中国香港", "ID": "印度尼西亚",
+    "IN": "印度", "IT": "意大利", "JP": "日本", "KR": "韩国",
+    "MX": "墨西哥", "MY": "马来西亚", "SA": "沙特阿拉伯", "SG": "新加坡",
+    "TH": "泰国", "TW": "中国台湾", "US": "美国", "VN": "越南",
+}
+
+# .com 站的城市名是英文专有名词；只有「随机」这种非专有名词需要中文化。
+CITY_ZH = {"Random": "随机"}
 
 
 def walk(nodes, path, rows):
@@ -33,13 +49,13 @@ def walk(nodes, path, rows):
             key = (country, city)
             rows.setdefault(key, {
                 "country": country,
-                "country_name": country_name,
-                "city": city,
+                "country_name": COUNTRY_ZH.get(country, country_name),
+                "city": CITY_ZH.get(city, city),
                 "price": float(price),
                 "special": str(node.get("IsSpecialOffer")) == "1",
                 "cidr": node.get("IpSection") or "",
                 # 每国的节点购买页，规律是 /locations/<国家码>-proxy
-                "url": "https://www.ipdeep.cn/locations/%s-proxy" % (country or "").lower(),
+                "url": "%s/locations/%s-proxy" % (SITE, (country or "").lower()),
             })
         walk(node.get("Children") or [], newpath, rows)
 

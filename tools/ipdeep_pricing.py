@@ -14,11 +14,18 @@ UA = (
     "(KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"
 )
 
+# IPDEEP 站点门面：.cn 是中文站，.com 是国际站。两者是同一批节点、同一份
+# 价格表（实测 56 节点 / 30 个 Muse 合规 / 价格区间完全一致），差别只在
+# 城市名语言（东京 vs Tokyo）。账号门户是同一个 user.ipdeep.com，靠
+# ?language= 切语言，所以面板统一指向 .com，下单仍可切回中文。
+SITE = "https://www.ipdeep.com"
+PORTAL = "https://user.ipdeep.com"
+
 URLS = [
-    "https://www.ipdeep.cn/static-residence",
-    "https://www.ipdeep.cn/static-proxy-deals",
-    "https://www.ipdeep.cn/locations/jp-proxy",
-    "https://www.ipdeep.cn/locations/ca-proxy",
+    SITE + "/static-residence",
+    SITE + "/static-proxy-deals",
+    SITE + "/locations/jp-proxy",
+    SITE + "/locations/ca-proxy",
 ]
 
 # Muse consumer availability (2026-11-17): US, CA, JP, SG, MX, AU

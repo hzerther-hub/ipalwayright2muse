@@ -51,10 +51,11 @@ PROXY_VENDOR = core.PROXY_VENDOR
 
 # 供应商入口与购买链接，面板把链接摊开给用户
 VENDOR_LINKS = [
-    ("日本静态住宅（当前节点）", "https://www.ipdeep.cn/locations/jp-proxy"),
-    ("静态住宅节点目录", "https://www.ipdeep.cn/static-residence"),
-    ("静态代理优惠页", "https://www.ipdeep.cn/static-proxy-deals"),
-    ("供应商官网", "https://www.ipdeep.cn/"),
+    ("日本静态住宅（当前节点）", "https://www.ipdeep.com/locations/jp-proxy"),
+    ("静态住宅节点目录", "https://www.ipdeep.com/static-residence"),
+    ("静态代理优惠页", "https://www.ipdeep.com/static-proxy-deals"),
+    ("供应商官网", "https://www.ipdeep.com/"),
+    ("IPDEEP 账号后台（上下单）", "https://user.ipdeep.com/residential-proxies?language=zh"),
     ("iKuuu 跳板订阅", "https://iKuuu.top"),
     ("Muse 订阅与额度", "https://muse.ai/pricing"),
 ]
@@ -263,7 +264,7 @@ def check_residential_ip():
     block = risk.get("blocklist") or {}
     who = risk.get("ipwhois") or {}
 
-    static = core.static_exit_check()
+    static = core.static_exit_check(exit_data=ipdata)
     country = (ipdata.get("country_code") or "").upper()
 
     fraud = scam.get("fraud_score")
@@ -419,8 +420,10 @@ def check_link_static():
     """The relay egress never changes and is the configured node."""
     static = core.static_exit_check()
     problems = list(static.get("reasons") or [])
+    samples = static.get("samples") or []
     checks = {
-        "samples_taken": len(static.get("samples") or []) == static.get("sample_rounds"),
+        # 两次一致的观测就能证明静态；三次是锦上添花，不是硬门槛
+        "samples_taken": len(samples) >= 2,
         "is_static": bool(static.get("is_static")),
         "matches_node": bool(static.get("matches_configured_node")),
         "is_overseas": bool(static.get("is_overseas")),
@@ -429,7 +432,7 @@ def check_link_static():
         "name": "G2 链路静态",
         "ok": bool(static.get("ok")) and all(checks.values()),
         "checks": checks,
-        "samples": static.get("samples") or [],
+        "samples": samples,
         "unique": static.get("unique") or [],
         "configured_node": static.get("configured_node") or "",
         "problems": problems,

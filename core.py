@@ -740,7 +740,7 @@ def _sample_exit_ip(proxy_url, timeout=25):
     return ""
 
 
-def static_exit_check(rounds=3, gap=1.2):
+def static_exit_check(rounds=3, gap=1.2, exit_data=None):
     """Verify the egress really is a static overseas (Japan) IP.
 
     "Static" cannot be read off a single lookup - it is proven by sampling the
@@ -752,6 +752,9 @@ def static_exit_check(rounds=3, gap=1.2):
     same as "not static". Reporting a dead link as a rotating IP would cry
     wolf, and a false alarm on the safety page reads as "the account is
     unsafe" when the truth is "we could not look".
+
+    exit_data lets the caller pass an already-probed exit so we do not spend
+    a second, equally flaky request on the very same question.
     """
     cfg = _chain_cfg()
     configured = cfg.get("CHAIN_SOCKS_HOST", "")
@@ -762,6 +765,11 @@ def static_exit_check(rounds=3, gap=1.2):
         samples = []
         for index in range(rounds):
             ip = _sample_exit_ip(relay)
+            if not ip:
+                # one network hiccup must not spoil a whole round - retry
+                # the same round once before giving up on it
+                time.sleep(0.8)
+                ip = _sample_exit_ip(relay)
             if ip:
                 samples.append(ip)
             if index + 1 < rounds:
@@ -773,20 +781,21 @@ def static_exit_check(rounds=3, gap=1.2):
         if attempt == 0:
             time.sleep(2.0)
 
-    current = exit_ip()
+    current = exit_data or exit_ip()
     country = (current.get("country_code") or "").upper()
+    country_known = bool(country)
     unique = sorted(set(samples))
     collected = len(samples)
-    # One observation cannot prove "static" - that is the whole point of
-    # sampling repeatedly. Two identical observations can.
-    unmeasurable = collected < 2
+    # Three independent unknowns: no sample at all, only one sample, and no
+    # country. Any of them means "could not measure", never "not compliant".
+    unmeasurable = collected < 2 or not country_known
     is_static = (not unmeasurable) and len(unique) == 1
     matches_configured = bool(configured) and bool(unique) and unique[0] == configured
-    is_overseas = country not in ("", "CN")
+    is_overseas = country_known and country != "CN"
     # No pinned country means "any region Muse serves"; a pinned country
     # narrows it further for deployments that need one specific region.
-    country_ok = (country == REQUIRED_COUNTRY if REQUIRED_COUNTRY
-                  else country in MUSE_REGIONS)
+    country_ok = ((country == REQUIRED_COUNTRY if REQUIRED_COUNTRY
+                   else country in MUSE_REGIONS) if country_known else False)
 
     reasons = []
     notes = []
@@ -800,12 +809,15 @@ def static_exit_check(rounds=3, gap=1.2):
     elif collected < rounds:
         notes.append("有 %d 次采样未取到，已用 %d 次成功采样判定静态"
                      % (rounds - collected, collected))
-    if not is_overseas:
-        reasons.append("出口不在海外（国家码 %s）" % (country or "未知"))
-    if not country_ok:
-        reasons.append("出口国家是 %s，要求 %s"
-                       % (country or "未知",
-                          REQUIRED_COUNTRY or "Muse 支持地区 %s" % ("/".join(MUSE_REGIONS),)))
+    if not country_known:
+        reasons.append("读不到出口的国家信息，无法判定地区")
+    else:
+        if not is_overseas:
+            reasons.append("出口不在海外（国家码 %s）" % country)
+        if not country_ok:
+            reasons.append("出口国家是 %s，要求 %s"
+                           % (country,
+                              REQUIRED_COUNTRY or "Muse 支持地区 %s" % ("/".join(MUSE_REGIONS),)))
 
     return {
         "required_country": REQUIRED_COUNTRY,
@@ -817,6 +829,7 @@ def static_exit_check(rounds=3, gap=1.2):
         "is_static": is_static,
         "is_overseas": is_overseas,
         "country_code": country,
+        "country_known": country_known,
         "country_ok": country_ok,
         "configured_node": configured,
         "matches_configured_node": matches_configured,
@@ -996,7 +1009,9 @@ def exit_overview():
     ipdata = check_ip()
     if "error" in ipdata:
         return {"error": ipdata["error"]}
-    static_data = static_exit_check()
+    # Reuse the exit we already probed: a second probe of the same question
+    # is another chance to fail (and another chance to lie).
+    static_data = static_exit_check(exit_data=ipdata)
     ipdata["static_exit"] = static_data
     ipdata["muse2api"] = muse2api_safety(exit_data=ipdata, static_data=static_data)
     return ipdata

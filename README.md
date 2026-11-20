@@ -322,7 +322,9 @@ panel.env            面板配置（已 gitignore）
 ## 相关链接
 
 - muse2api（上游）：<https://github.com/czg86389-hub/muse2api>
-- 节点目录抓取源（本项目内置的目录工具读的就是它）：<https://www.ipdeep.cn/static-residence>
+- 节点目录抓取源（本项目内置的目录工具读的就是它）：<https://www.ipdeep.com/static-residence>
+  （`ipdeep.cn` 是同一站的中文门面，目录与价格完全一致；账号门户是同一个
+  `user.ipdeep.com`，靠 `?language=` 切中英文）
 - muse.ai：<https://muse.ai/>
 
 ## License
