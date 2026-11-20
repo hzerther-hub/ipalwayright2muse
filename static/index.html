@@ -261,10 +261,16 @@ label.sw{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-
         <div class="scroll"><table id="catalogTable">
           <thead><tr>
             <th>国家</th><th>城市</th><th class="mono">价格</th><th>促销</th>
-            <th class="mono">CIDR</th><th>Muse 合规</th>
+            <th class="mono">CIDR</th><th>Muse 合规</th><th>购买</th>
           </tr></thead>
-          <tbody><tr><td colspan="6"><span class="spin"></span> 抓取中…</td></tr></tbody>
+          <tbody><tr><td colspan="7"><span class="spin"></span> 抓取中…</td></tr></tbody>
         </table></div>
+        <div class="note">
+          购买入口：<a href="https://www.ipdeep.cn/locations/jp-proxy" target="_blank" rel="noopener">日本节点</a> ·
+          <a href="https://www.ipdeep.cn/static-residence" target="_blank" rel="noopener">静态住宅目录</a> ·
+          <a href="https://www.ipdeep.cn/static-proxy-deals" target="_blank" rel="noopener">优惠页</a> ·
+          <a href="https://www.ipdeep.cn/" target="_blank" rel="noopener">供应商官网</a>
+        </div>
       </div>
     </section>
 
@@ -273,6 +279,17 @@ label.sw{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-
       <h2>跳板状态</h2>
       <p class="sub">跳板出口与链路三层健康（中继 → 跳板 → 上游静态住宅节点）。</p>
       <div class="card" id="hopCard"><span class="spin"></span> 正在探测…</div>
+      <div class="card">
+        <h3>购买入口</h3>
+        <div class="note" style="margin-top:0">
+          链路是 <b style="color:var(--text)">客户端 → 链式中继 → iKuuu 跳板 → IPDEEP 静态住宅</b>，
+          后两段都要付费：
+          <a href="https://www.ipdeep.cn/locations/jp-proxy" target="_blank" rel="noopener">日本静态住宅节点 ↗</a> ·
+          <a href="https://www.ipdeep.cn/static-proxy-deals" target="_blank" rel="noopener">静态代理优惠页 ↗</a> ·
+          <a href="https://iKuuu.top" target="_blank" rel="noopener">iKuuu 跳板订阅 ↗</a>
+          <div class="hint">iKuuu 域名经常变动，以客户端内公告为准。</div>
+        </div>
+      </div>
       <div class="card">
         <h3>为什么不能自动切换节点</h3>
         <p style="margin:0;color:var(--muted);line-height:1.75;font-size:13px">
@@ -289,6 +306,10 @@ label.sw{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-
       <h2>服务控制</h2>
       <p class="sub">muse2api 与链式中继都没有守护进程，升级或重启后需要在这里拉起来。</p>
       <div class="card" id="svcCard"><span class="spin"></span> 正在读取状态…</div>
+      <div class="card">
+        <h3>充值与购买入口</h3>
+        <div id="purchaseBody"><span class="spin"></span> 正在读取…</div>
+      </div>
       <div class="card">
         <h3>部署布局</h3>
         <div id="layoutBody"><span class="spin"></span> 正在校验…</div>
@@ -316,12 +337,14 @@ const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g,
 
 /* ---------- 上游选择 ---------- */
 let CURRENT_UPSTREAM = localStorage.getItem('panel_upstream') || 'muse2api';
+let UPSTREAM_LINKS = {};
 
 async function loadUpstreams() {
   const sel = $('#upstreamSelect');
   if (!sel) return;
   try {
     const d = await api('/api/upstreams');
+    UPSTREAM_LINKS = d.links || {};
     sel.innerHTML = '';
     (d.upstreams || []).forEach(id => {
       const opt = document.createElement('option');
@@ -337,12 +360,41 @@ async function loadUpstreams() {
     sel.onchange = () => {
       CURRENT_UPSTREAM = sel.value;
       localStorage.setItem('panel_upstream', CURRENT_UPSTREAM);
+      renderPurchaseLinks();
       refreshCurrentView();
     };
+    renderPurchaseLinks();
   } catch (e) {
     sel.innerHTML = '<option value="' + esc(CURRENT_UPSTREAM) + '">'
       + esc(CURRENT_UPSTREAM) + '</option>';
   }
+}
+
+/* 上游的充值 / 购买入口：链路上要花钱的只有 IPDEEP 静态住宅与 iKuuu 跳板，
+   上游本身（Muse / DeepSeek…）的额度则要在各自官网买。 */
+function renderPurchaseLinks() {
+  const box = $('#purchaseBody');
+  if (!box) return;
+  const rows = [];
+  (UPSTREAM_LINKS[CURRENT_UPSTREAM] || []).forEach(l => {
+    rows.push('<a class="btn" href="' + esc(l.url) + '" target="_blank" rel="noopener">'
+      + esc(l.label) + ' ↗</a>');
+  });
+  const chain = [
+    ['日本静态住宅节点', 'https://www.ipdeep.cn/locations/jp-proxy'],
+    ['静态住宅目录', 'https://www.ipdeep.cn/static-residence'],
+    ['静态代理优惠页', 'https://www.ipdeep.cn/static-proxy-deals'],
+    ['iKuuu 跳板订阅', 'https://iKuuu.top'],
+  ];
+  const chainHtml = chain.map(c =>
+    '<a class="btn" href="' + esc(c[1]) + '" target="_blank" rel="noopener">' + esc(c[0]) + ' ↗</a>'
+  ).join('');
+  box.innerHTML =
+    '<div style="margin-bottom:10px"><b>' + esc(CURRENT_UPSTREAM) + '</b> 额度充值</div>' +
+    '<div class="row" style="flex-wrap:wrap;gap:10px">' + (rows.join('') || '<span class="muted">该上游未配置购买入口</span>') + '</div>' +
+    '<div style="margin:16px 0 10px"><b>出口链路采购</b>（两个上游共用）</div>' +
+    '<div class="row" style="flex-wrap:wrap;gap:10px">' + chainHtml + '</div>' +
+    '<div class="hint">iKuuu 域名经常变动，以客户端内公告为准。</div>';
 }
 
 function refreshCurrentView() {
@@ -1033,11 +1085,11 @@ $('#probeClear').addEventListener('click', () => {
 /* ---------- 选点目录 ---------- */
 async function loadCatalog() {
   const body = $('#catalogTable tbody');
-  body.innerHTML = '<tr><td colspan="6"><span class="spin"></span> 抓取中…</td></tr>';
+  body.innerHTML = '<tr><td colspan="7"><span class="spin"></span> 抓取中…</td></tr>';
   try {
     const d = await api('/api/catalog');
     if (d.error) {
-      body.innerHTML = '<tr><td colspan="6" class="err">抓取失败：' + esc(d.error) + '</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" class="err">抓取失败：' + esc(d.error) + '</td></tr>';
       return;
     }
     $('#catalogMeta').textContent =
@@ -1046,7 +1098,7 @@ async function loadCatalog() {
     window.__catalog = d;
     renderCatalog(d);
   } catch (e) {
-    body.innerHTML = '<tr><td colspan="6" class="err">抓取失败：' + esc(e.message) + '</td></tr>';
+    body.innerHTML = '<tr><td colspan="7" class="err">抓取失败：' + esc(e.message) + '</td></tr>';
   }
 }
 
@@ -1067,8 +1119,9 @@ function renderCatalog(d) {
       '<td>' + (n.special ? '<span class="pill promo">促销</span>' : '<span style="color:var(--muted)">—</span>') + '</td>' +
       '<td class="mono" style="color:var(--muted)">' + (n.cidr ? esc(n.cidr) : '—') + '</td>' +
       '<td>' + (n.muse_ok ? '<span class="pill yes">✓ 可用</span>' : '<span class="pill no">✗ 不可用</span>') + '</td>' +
+      '<td>' + (n.url ? '<a href="' + esc(n.url) + '" target="_blank" rel="noopener">购买 ↗</a>' : '—') + '</td>' +
       '</tr>';
-  }).join('') || '<tr><td colspan="6" style="color:var(--muted)">没有符合条件的节点</td></tr>';
+  }).join('') || '<tr><td colspan="7" style="color:var(--muted)">没有符合条件的节点</td></tr>';
 }
 
 $('#onlyEligible').addEventListener('change', () => {

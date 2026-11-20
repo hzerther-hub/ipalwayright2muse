@@ -38,6 +38,8 @@ def walk(nodes, path, rows):
                 "price": float(price),
                 "special": str(node.get("IsSpecialOffer")) == "1",
                 "cidr": node.get("IpSection") or "",
+                # 每国的节点购买页，规律是 /locations/<国家码>-proxy
+                "url": "https://www.ipdeep.cn/locations/%s-proxy" % (country or "").lower(),
             })
         walk(node.get("Children") or [], newpath, rows)
 

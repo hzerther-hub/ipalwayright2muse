@@ -704,6 +704,42 @@ def check_ip(ip=None):
 # static-overseas exit + muse2api safety
 # --------------------------------------------------------------------------
 
+def _valid_ipv4(value):
+    """Accept only a plain dotted-quad IPv4 string."""
+    text = (value or "").strip()
+    if not re.match(r"^\d{1,3}(\.\d{1,3}){3}$", text):
+        return ""
+    parts = text.split(".")
+    for part in parts:
+        if len(part) > 1 and part.startswith("0"):
+            return ""
+        if int(part) > 255:
+            return ""
+    return text
+
+
+def _sample_exit_ip(proxy_url, timeout=25):
+    """Read the egress IP through one proxy, with echo-service fallbacks.
+
+    ip-api is the primary source: plain HTTP, so there is no TLS handshake to
+    fail, and it does not rate-limit a shared static exit the way ipinfo.io
+    does (429 on the very IP we are checking).
+    """
+    data = _json_get(
+        "http://ip-api.com/json/?fields=query", timeout=timeout, via=proxy_url)
+    ip = _valid_ipv4((data or {}).get("query"))
+    if ip:
+        return ip
+    info = _ipinfo_via_proxy(proxy_url, timeout=timeout)
+    ip = _valid_ipv4((info or {}).get("ip"))
+    if ip:
+        return ip
+    body = _http_get("https://ifconfig.me/ip", timeout=timeout, via=proxy_url)
+    if body and not body.startswith("ERR:"):
+        return _valid_ipv4(body)
+    return ""
+
+
 def static_exit_check(rounds=3, gap=1.2):
     """Verify the egress really is a static overseas (Japan) IP.
 
@@ -717,8 +753,7 @@ def static_exit_check(rounds=3, gap=1.2):
 
     samples = []
     for index in range(rounds):
-        info = _ipinfo_via_proxy(relay, timeout=25)
-        ip = (info or {}).get("ip") or ""
+        ip = _sample_exit_ip(relay)
         if ip:
             samples.append(ip)
         if index + 1 < rounds:

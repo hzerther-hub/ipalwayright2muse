@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -48,18 +49,33 @@ RELAY_URL = "http://%s:%d" % core.RELAY_LISTEN
 REQUIRED_COUNTRY = core.REQUIRED_COUNTRY
 PROXY_VENDOR = core.PROXY_VENDOR
 
-# 供应商入口，面板把链接摊开给用户
+# 供应商入口与购买链接，面板把链接摊开给用户
 VENDOR_LINKS = [
+    ("日本静态住宅（当前节点）", "https://www.ipdeep.cn/locations/jp-proxy"),
     ("静态住宅节点目录", "https://www.ipdeep.cn/static-residence"),
     ("静态代理优惠页", "https://www.ipdeep.cn/static-proxy-deals"),
     ("供应商官网", "https://www.ipdeep.cn/"),
+    ("iKuuu 跳板订阅", "https://iKuuu.top"),
+    ("Muse 订阅与额度", "https://muse.ai/pricing"),
 ]
 
 # Muse 消费者可用地区
 MUSE_REGIONS = ("US", "CA", "JP", "SG", "MX", "AU")
 
-# 浏览器实测用的 IP 回显页（ip-api 对代理请求会返回空 body）
-IP_URL = "https://ipinfo.io/json"
+# 浏览器实测用的 IP 回显页（按顺序回退）
+#
+# 不能只依赖单个站点：ipinfo.io 会把「我们要检测的这个出口 IP」直接限流
+# （429 Rate limit hit），ip-api 的免费接口又只给纯 HTTP 且字段名是 query
+# 而不是 ip。所以这里按可靠性排队，逐个试，谁先给出合法 IPv4 就用谁。
+IP_ECHO_ENDPOINTS = (
+    "https://api.ipify.org/?format=json",      # {"ip": "..."}，HTTPS，浏览器侧最稳
+    "https://ifconfig.me/ip",                  # 纯文本
+    "https://ipinfo.io/json",                  # {"ip": "..."}，对本机出口常常 429
+    "http://ip-api.com/json/?fields=query",    # 纯 HTTP 不限流，但浏览器侧可能空 body
+)
+IP_URL = IP_ECHO_ENDPOINTS[0]
+
+_IPV4_RE = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
 
 WATCHDOG_INTERVAL = 180  # 3 分钟
 HISTORY_LIMIT = 20
@@ -530,8 +546,43 @@ def _browser_contexts(port, proxy_server):
     return browser, (default_id, proxied_id)
 
 
+def _parse_ip_body(body):
+    """Pull a plain IPv4 address out of an echo response.
+
+    Accepts the three shapes the echo services use: JSON with an "ip" key
+    (ipinfo.io, ipify), JSON with a "query" key (ip-api), and bare text
+    (ifconfig.me). A JSON body without any of those keys is a failure, not a
+    source of stray numbers - the 429 page of ipinfo.io must not be mistaken
+    for a measurement.
+    """
+    text = (body or "").strip()
+    if not text:
+        return ""
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return ""
+        if not isinstance(data, dict):
+            return ""
+        for key in ("ip", "query", "origin", "ipAddress", "address"):
+            value = data.get(key)
+            if isinstance(value, str):
+                ip = core._valid_ipv4(value)
+                if ip:
+                    return ip
+        return ""
+    match = _IPV4_RE.search(text)
+    return core._valid_ipv4(match.group(1)) if match else ""
+
+
 def _read_ip(browser, port, context_id):
-    """Navigate a context to the IP echo page and read the reported address."""
+    """Navigate a context to the IP echo pages and read the reported address.
+
+    One throwaway tab is reused across the echo endpoints: ipinfo.io
+    rate-limits the very exit IP we are measuring (429), so a single hard
+    coded endpoint is not enough to prove anything.
+    """
     from cdp import CDP
 
     res = browser.send("Target.createTarget",
@@ -544,20 +595,18 @@ def _read_ip(browser, port, context_id):
     try:
         page.send("Page.enable")
         page.send("Runtime.enable")
-        page.send("Page.navigate", {"url": IP_URL})
-        deadline = time.time() + 25
-        body = ""
-        while time.time() < deadline:
-            time.sleep(1.5)
-            body = page.js("document.body ? document.body.innerText : ''") or ""
-            body = body.strip()
-            if body.startswith("{"):
-                break
-        if body.startswith("{"):
+        for url in IP_ECHO_ENDPOINTS:
             try:
-                return str(json.loads(body).get("ip") or "")
-            except ValueError:
-                return ""
+                page.send("Page.navigate", {"url": url})
+            except Exception:  # noqa: BLE001
+                continue
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                time.sleep(1.2)
+                body = page.js("document.body ? document.body.innerText : ''") or ""
+                ip = _parse_ip_body(body)
+                if ip:
+                    return ip
         return ""
     finally:
         page.close()

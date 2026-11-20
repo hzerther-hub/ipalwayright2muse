@@ -70,6 +70,9 @@ def _defaults():
                       "--host", "0.0.0.0", "--port", "18610"],
             "browser": True,
             "note": "上游 muse2api：浏览器驱动的生图/生视频服务",
+            "links": {
+                "Muse 订阅与额度": "https://muse.ai/pricing",
+            },
         },
     }
 
@@ -100,6 +103,8 @@ def _resolve(path, fallback=None):
 def load():
     """Merged upstream registry: defaults plus upstreams.json overrides."""
     registry = _defaults()
+    for key in list(registry):
+        registry[key]["links"] = _links_of(registry[key])
     path = os.path.join(REPO, "upstreams.json")
     try:
         with open(path, encoding="utf-8") as f:
@@ -118,6 +123,7 @@ def load():
         merged.setdefault("health", "/healthz")
         merged.setdefault("key_env", "MUSE2API_KEY")
         merged.setdefault("browser", False)
+        merged["links"] = _links_of(merged)
         merged["cwd"] = _resolve(spec.get("cwd"), REPO)
         merged["key_file"] = _resolve(spec.get("key_file"))
         merged["data_dir"] = _resolve(spec.get("data_dir"))
@@ -131,6 +137,29 @@ def load():
         merged["start"] = command
         registry[key] = merged
     return registry
+
+
+def _links_of(spec):
+    """Purchase / top-up links for one upstream.
+
+    Configured as ``"links": {"购买积分": "https://..."}`` in upstreams.json.
+    The value may also be a list of ``{"label": ..., "url": ...}`` objects.
+    """
+    raw = spec.get("links") or {}
+    out = []
+    if isinstance(raw, dict):
+        for label, url in raw.items():
+            if isinstance(url, str) and url:
+                out.append({"label": str(label), "url": url})
+    elif isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            label = item.get("label")
+            url = item.get("url")
+            if isinstance(label, str) and isinstance(url, str) and url:
+                out.append({"label": label, "url": url})
+    return out
 
 
 def get(upstream_id):

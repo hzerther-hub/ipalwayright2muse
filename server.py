@@ -115,8 +115,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(invite_module.quota_view())
                 return
             if path == "/api/upstreams":
-                self._send_json({"upstreams": upstreams.ids(),
-                                 "current": core.upstream_id()})
+                ids = upstreams.ids()
+                self._send_json({"upstreams": ids,
+                                 "current": core.upstream_id(),
+                                 "links": {
+                                     uid: (upstreams.get(uid) or {}).get("links") or []
+                                     for uid in ids
+                                 }})
                 return
             if path == "/api/exit":
                 ip = (query.get("ip") or [""])[0].strip()
