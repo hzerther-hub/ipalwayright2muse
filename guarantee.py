@@ -305,10 +305,15 @@ def check_residential_ip():
                            REQUIRED_COUNTRY or "Muse 支持地区"))
     if not checks["in_muse_regions"]:
         problems.append("出口国家不在 Muse 可用地区 %s" % (MUSE_REGIONS,))
-    if not checks["is_static"]:
-        problems.append("出口 IP 在采样之间变化，不是静态 IP")
-    if not checks["matches_configured_node"]:
-        problems.append("出口 IP 与配置的节点 %s 不一致" % (node or "?"))
+    # 测不到静态性时不能说「在采样之间变化」——那是另一个结论。
+    if static.get("unmeasurable"):
+        problems.append("无法测量出口 IP（%s），静态性无法判定"
+                        % "；".join(static.get("reasons") or []))
+    else:
+        if not checks["is_static"]:
+            problems.append("出口 IP 在采样之间变化，不是静态 IP")
+        if not checks["matches_configured_node"]:
+            problems.append("出口 IP 与配置的节点 %s 不一致" % (node or "?"))
     if not checks["no_proxy_flag"]:
         problems.append("proxycheck.io 把该 IP 标记为代理")
     if not checks["no_vpn_flag"]:

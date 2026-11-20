@@ -746,23 +746,41 @@ def static_exit_check(rounds=3, gap=1.2):
     "Static" cannot be read off a single lookup - it is proven by sampling the
     egress several times: a rotating or session-bound exit changes between
     samples, a static one never does.
+
+    Three outcomes, not two. Sampling can fail (the chain relay is down, the
+    echo service rate-limits us); that is "unmeasurable", which is NOT the
+    same as "not static". Reporting a dead link as a rotating IP would cry
+    wolf, and a false alarm on the safety page reads as "the account is
+    unsafe" when the truth is "we could not look".
     """
     cfg = _chain_cfg()
     configured = cfg.get("CHAIN_SOCKS_HOST", "")
     relay = "http://%s:%d" % RELAY_LISTEN
 
     samples = []
-    for index in range(rounds):
-        ip = _sample_exit_ip(relay)
-        if ip:
-            samples.append(ip)
-        if index + 1 < rounds:
-            time.sleep(gap)
+    for attempt in range(2):
+        samples = []
+        for index in range(rounds):
+            ip = _sample_exit_ip(relay)
+            if ip:
+                samples.append(ip)
+            if index + 1 < rounds:
+                time.sleep(gap)
+        if samples:
+            break
+        # nothing came back - give the relay one more chance before we call
+        # the measurement a failure
+        if attempt == 0:
+            time.sleep(2.0)
 
     current = exit_ip()
     country = (current.get("country_code") or "").upper()
     unique = sorted(set(samples))
-    is_static = len(samples) == rounds and len(unique) == 1
+    collected = len(samples)
+    # One observation cannot prove "static" - that is the whole point of
+    # sampling repeatedly. Two identical observations can.
+    unmeasurable = collected < 2
+    is_static = (not unmeasurable) and len(unique) == 1
     matches_configured = bool(configured) and bool(unique) and unique[0] == configured
     is_overseas = country not in ("", "CN")
     # No pinned country means "any region Muse serves"; a pinned country
@@ -771,11 +789,17 @@ def static_exit_check(rounds=3, gap=1.2):
                   else country in MUSE_REGIONS)
 
     reasons = []
-    if not samples:
-        reasons.append("读不到出口 IP（链式中继不可达）")
+    notes = []
+    if collected == 0:
+        reasons.append("读不到出口 IP（链路或回显服务不可用）")
+    elif collected < 2:
+        reasons.append("只采到 %d 次出口 IP，不足以判定是否静态" % collected)
     elif not is_static:
         reasons.append("出口 IP 在 %d 次采样中变化（%s），不是静态 IP"
-                       % (rounds, " / ".join(unique)))
+                       % (collected, " / ".join(unique)))
+    elif collected < rounds:
+        notes.append("有 %d 次采样未取到，已用 %d 次成功采样判定静态"
+                     % (rounds - collected, collected))
     if not is_overseas:
         reasons.append("出口不在海外（国家码 %s）" % (country or "未知"))
     if not country_ok:
@@ -788,6 +812,8 @@ def static_exit_check(rounds=3, gap=1.2):
         "sample_rounds": rounds,
         "samples": samples,
         "unique": unique,
+        "measured": collected >= 2,
+        "unmeasurable": unmeasurable,
         "is_static": is_static,
         "is_overseas": is_overseas,
         "country_code": country,
@@ -796,6 +822,7 @@ def static_exit_check(rounds=3, gap=1.2):
         "matches_configured_node": matches_configured,
         "ok": bool(samples) and is_static and is_overseas and country_ok,
         "reasons": reasons,
+        "notes": notes,
     }
 
 
@@ -928,6 +955,11 @@ def muse2api_safety(exit_data=None, static_data=None):
             result["confirmations"].append(
                 "出口为静态 %s IP（%s）" % (static_data.get("required_country"),
                                           " / ".join(static_data.get("unique") or [])))
+        elif static_data.get("unmeasurable"):
+            # 测不到 ≠ 不安全。链路不可达时只能说「没测到」，不能把
+            # 「没测到」说成「有风险」——那是假警报，比坏消息更糟。
+            soft.append("无法判定出口是否静态：%s"
+                        % "；".join(static_data.get("reasons") or []))
         else:
             hard.extend(static_data.get("reasons") or [])
     if exit_data:

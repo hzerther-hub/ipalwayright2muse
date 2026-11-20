@@ -990,23 +990,35 @@ function staticExitHtml(s) {
   if (!s) return '';
   const chip = (cls, label, value) =>
     '<div class="chk ' + cls + '"><b>' + label + '</b><span class="k">' + esc(value) + '</span></div>';
+  // 采样失败 = 测不到，不等于出口有问题。两者的视觉必须分开，
+  // 否则链路抖一下就会显示成「非静态」的红牌。
+  const unmeasurable = !!s.unmeasurable;
   let html = '<h3>静态海外 IP 校验（要求：静态 + 海外 + ' + esc(s.required_country) + '）</h3>';
   html += '<div class="health">';
-  html += chip(s.is_static ? 'pass' : 'fail', s.is_static ? '✓ 静态' : '✗ 非静态',
-    s.sample_rounds + ' 次采样：' + ((s.unique || []).join(' / ') || '无'));
+  html += unmeasurable
+    ? chip('warn', '⚠ 未能测量', s.sample_rounds + ' 次采样：'
+        + ((s.unique || []).join(' / ') || '无'))
+    : chip(s.is_static ? 'pass' : 'fail', s.is_static ? '✓ 静态' : '✗ 非静态',
+        s.sample_rounds + ' 次采样：' + ((s.unique || []).join(' / ') || '无'));
   html += chip(s.is_overseas ? 'pass' : 'fail', s.is_overseas ? '✓ 海外' : '✗ 非海外',
     s.country_code || '未知');
   html += chip(s.country_ok ? 'pass' : 'fail', s.country_ok ? '✓ 国家合规' : '✗ 国家不符',
     '需 ' + esc(s.required_country) + ' / 当前 ' + esc(s.country_code || '未知'));
-  if (s.configured_node) {
+  if (s.configured_node && !unmeasurable) {
     html += chip(s.matches_configured_node ? 'pass' : 'warn',
       s.matches_configured_node ? '✓ 节点一致' : '⚠ 节点不一致', s.configured_node);
   }
   html += '</div>';
-  if (s.reasons && s.reasons.length) {
+  if (unmeasurable) {
+    html += '<div class="note warn">无法判定：' + (s.reasons || []).map(esc).join('；')
+      + '（测不到 ≠ 出口有问题，先看「跳板状态」）</div>';
+  } else if (s.reasons && s.reasons.length) {
     html += '<div class="note bad">不合规：' + s.reasons.map(esc).join('；') + '</div>';
   } else {
     html += '<div class="note">出口为静态海外 IP，符合部署要求。</div>';
+  }
+  if (s.notes && s.notes.length) {
+    html += '<div class="note">' + s.notes.map(esc).join('；') + '</div>';
   }
   return html;
 }
