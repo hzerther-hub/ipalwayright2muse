@@ -1068,6 +1068,201 @@ def catalog():
 
 
 # --------------------------------------------------------------------------
+# IPDEEP upstream credentials (the two copy formats the vendor hands out)
+# --------------------------------------------------------------------------
+
+# The IPDEEP portal's "switch format" dialog offers exactly two layouts, and
+# both have to be pasteable:
+#   主机:端口:用户名:密码   e.g. 1.2.3.4:1080:ipdeep-abc:xyz
+#   用户名:密码@主机:端口   e.g. ipdeep-abc:xyz@1.2.3.4:1080
+IPDEEP_FORMATS = (
+    ("host-port-user-pass", "主机:端口:用户名:密码"),
+    ("user-pass-host-port", "用户名:密码@主机:端口"),
+)
+
+_PROXY_SCHEMES = ("socks5h://", "socks5://", "socks4://", "http://", "https://")
+
+
+def _mask_user(value):
+    """Keep just enough of a username to recognise the sub-account."""
+    value = (value or "").strip()
+    if not value:
+        return ""
+    if len(value) <= 5:
+        return "*" * len(value)
+    return "%s…%s" % (value[:3], value[-2:])
+
+
+def _mask_secret(value):
+    value = value or ""
+    return "（%d 字符）" % len(value) if value else "（空）"
+
+
+def _parse_ipdeep_fields(text):
+    """Split pasted node info into host / port / user / password.
+
+    Both vendor layouts normalise here:
+      主机:端口:用户名:密码   e.g. 1.2.3.4:1080:ipdeep-abc:xyz
+      用户名:密码@主机:端口   e.g. ipdeep-abc:xyz@1.2.3.4:1080
+
+    A password may contain ':' or '@' without breaking the split: the
+    username/password boundary is always the FIRST separator, and the
+    host/port boundary is always the LAST one.
+    """
+    raw = (text or "").strip().strip('"').strip("'").strip()
+    if not raw:
+        return {"ok": False, "message": "没有内容可解析"}
+
+    lowered = raw.lower()
+    for scheme in _PROXY_SCHEMES:
+        if lowered.startswith(scheme):
+            raw = raw[len(scheme):].strip()
+            break
+
+    if "@" in raw:
+        cred, _, hostport = raw.rpartition("@")
+        if ":" not in cred:
+            return {"ok": False,
+                    "message": "「用户名:密码@主机:端口」里用户名与密码之间缺少 ':'"}
+        user, _, password = cred.partition(":")
+        host, _, port = hostport.rpartition(":")
+        fmt = "user-pass-host-port"
+    else:
+        # 主机:端口:用户名:密码 —— 只切前三个 ':'，密码原样保留。
+        # IPv6 主机要先摘掉方括号，否则它自己的 ':' 会被当成分隔符。
+        host = ""
+        rest = raw
+        if rest.startswith("["):
+            end = rest.find("]")
+            if end < 0:
+                return {"ok": False, "message": "IPv6 主机的方括号没有闭合"}
+            host = rest[1:end]
+            rest = rest[end + 1:]
+            if not rest.startswith(":"):
+                return {"ok": False, "message": "IPv6 主机后面缺端口"}
+            rest = rest[1:]
+        parts = rest.split(":", 3)
+        if host:
+            # 主机已经摘出来了，剩下的是 端口:用户名:密码
+            if len(parts) < 3:
+                return {"ok": False,
+                        "message": "格式不认：应为「主机:端口:用户名:密码」四段"}
+            port, user, password = parts
+        else:
+            if len(parts) < 4:
+                if len(parts) == 3:
+                    return {"ok": False,
+                            "message": "缺密码：应为「主机:端口:用户名:密码」四段"}
+                return {"ok": False,
+                        "message": "格式不认：既没有 '@'，也不够四段（主机:端口:用户名:密码）"}
+            host, port, user, password = parts
+        fmt = "host-port-user-pass"
+
+    host = host.strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    port = port.strip()
+    user = user.strip()
+    password = password.strip()
+
+    if not host:
+        return {"ok": False, "message": "主机为空"}
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        return {"ok": False, "message": "端口不合法：%r" % port}
+    if not user:
+        return {"ok": False, "message": "用户名为空"}
+
+    return {"ok": True, "format": fmt, "host": host, "port": port,
+            "user": user, "password": password}
+
+
+def parse_ipdeep_proxy(text):
+    """Preview a paste without leaking it: the password never leaves memory."""
+    parsed = _parse_ipdeep_fields(text)
+    if not parsed.get("ok"):
+        return parsed
+    return {
+        "ok": True,
+        "format": parsed["format"],
+        "format_label": dict(IPDEEP_FORMATS).get(parsed["format"], parsed["format"]),
+        "host": parsed["host"],
+        "port": parsed["port"],
+        "user_masked": _mask_user(parsed["user"]),
+        "password_masked": _mask_secret(parsed["password"]),
+    }
+
+
+def _write_chain_cfg(cfg):
+    """Write data/chain.env back, keeping the relay/jump keys intact."""
+    os.makedirs(DATA, exist_ok=True)
+    lines = [
+        "# Chain relay config for muse2api",
+        "# client -> 127.0.0.1:17891 -> iKuuuVPN(7890) -> IPDEEP SOCKS5 -> target",
+    ]
+    for key in sorted(cfg):
+        lines.append("%s=%s" % (key, cfg[key]))
+    # Same newline convention the launcher uses (CRLF on Windows).
+    with open(CHAIN_ENV, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+def ipdeep_status():
+    """The configured upstream node, credentials masked."""
+    cfg = _chain_cfg()
+    host = (cfg.get("CHAIN_SOCKS_HOST") or "").strip()
+    return {
+        "configured": bool(host),
+        "host": host,
+        "port": (cfg.get("CHAIN_SOCKS_PORT") or "").strip(),
+        "user_masked": _mask_user(cfg.get("CHAIN_SOCKS_USER") or ""),
+        "password_set": bool((cfg.get("CHAIN_SOCKS_PASS") or "").strip()),
+        "env_file": "data/chain.env",
+        "formats": [{"id": k, "label": v} for k, v in IPDEEP_FORMATS],
+    }
+
+
+def apply_ipdeep_proxy(text, restart=True):
+    """Store pasted node info in data/chain.env and restart the relay.
+
+    The relay reads its credentials from the environment at start-up, so a
+    new node only takes effect after a restart - hence the default.
+    """
+    parsed = _parse_ipdeep_fields(text)
+    if not parsed.get("ok"):
+        return parsed
+
+    cfg = _chain_cfg()
+    cfg["CHAIN_SOCKS_HOST"] = parsed["host"]
+    cfg["CHAIN_SOCKS_PORT"] = parsed["port"]
+    cfg["CHAIN_SOCKS_USER"] = parsed["user"]
+    cfg["CHAIN_SOCKS_PASS"] = parsed["password"]
+    _write_chain_cfg(cfg)
+
+    result = parse_ipdeep_proxy(text)
+    result["applied"] = True
+    result["restarted"] = False
+    result["upstream_reachable"] = None
+    result["message"] = "已写入 data/chain.env"
+
+    if restart:
+        svc = service_restart("chain")
+        result["restarted"] = bool(svc.get("ok"))
+        result["message"] += (
+            "，链式中继已重启" if svc.get("ok")
+            else "，链式中继重启失败：%s" % (svc.get("message") or "未知错误"))
+        fresh = _chain_cfg()
+        result["upstream_reachable"] = _upstream_reachable(
+            fresh.get("CHAIN_SOCKS_HOST", ""),
+            int(fresh.get("CHAIN_SOCKS_PORT", "1080") or 1080),
+            fresh.get("CHAIN_SOCKS_USER", ""),
+            fresh.get("CHAIN_SOCKS_PASS", ""),
+            fresh.get("CHAIN_HTTP_PROXY") or "http://127.0.0.1:7890")
+        if result["upstream_reachable"] is False:
+            result["message"] += "；上游节点暂时连不通（凭据或节点本身的问题）"
+    return result
+
+
+# --------------------------------------------------------------------------
 # jump hop + chain health
 # --------------------------------------------------------------------------
 

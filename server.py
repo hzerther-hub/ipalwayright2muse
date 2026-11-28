@@ -151,6 +151,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/hop":
                 self._send_json(core.hop())
                 return
+            if path == "/api/ipdeep":
+                self._send_json(core.ipdeep_status())
+                return
             if path.startswith("/api/"):
                 self._send_json({"error": "unknown endpoint"}, status=404)
                 return
@@ -200,6 +203,20 @@ class Handler(BaseHTTPRequestHandler):
                     and parts[2] == "check":
                 report = guarantee.WATCHDOG.run_now(enforce=True)
                 self._send_json(report)
+                return
+            # ---- IPDEEP 上游凭据（两种粘贴格式）----
+            if len(parts) == 2 and parts[0] == "api" and parts[1] == "ipdeep":
+                payload = self._read_json()
+                text = payload.get("text", "")
+                if payload.get("apply"):
+                    result = core.apply_ipdeep_proxy(
+                        text, restart=bool(payload.get("restart", True)))
+                else:
+                    result = core.parse_ipdeep_proxy(text)
+                if not result.get("ok"):
+                    self._send_json(result, status=400)
+                    return
+                self._send_json(result)
                 return
             # /api/service/{target}/{action}
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "service":

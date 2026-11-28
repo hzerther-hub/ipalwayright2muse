@@ -62,9 +62,62 @@ tools\m2a-panel.cmd start  # 后台 + 健康检查
 tools\m2a-panel.cmd stop
 tools\m2a-panel.cmd status
 tools\m2a-panel.cmd smoke  # 冒烟测试
+
+python tools\_ipdeep_format_test.py  # IPDEEP 凭据格式单元测试（不需要起服务）
 ```
 
 打开 <http://127.0.0.1:18611>。
+
+### 一键启动全部服务（推荐）
+
+只跑 `server.py` 的话，链式中继、muse2api 和 `services/` 下的各个 *2api 都要
+手工拉起。`tools\start_all.py` 是统一入口，一次把全套拉起来：
+
+```powershell
+python tools\start_all.py            # 全部启动（按依赖顺序）
+python tools\start_all.py status     # 谁在跑、谁没跑、端口与 pid
+python tools\start_all.py stop       # 全部停止
+python tools\start_all.py restart    # 全部重启
+```
+
+按需控制：
+
+```powershell
+python tools\start_all.py start panel muse2api      # 只起指定的几个
+python tools\start_all.py stop --exclude chain      # 停掉除链子以外的全部
+python tools\start_all.py start --host 0.0.0.0     # 开放给局域网（默认只绑 127.0.0.1）
+```
+
+服务清单是**发现**出来的，不是写死的：
+
+1. `upstreams.json` 里登记的上游（`deepseek2api` 等，部署可能在本仓库之外）
+2. `services/*/app.py` —— 每个目录自动算一个服务，端口从 `app.py` 里的
+   `PORT` 默认值读出来。**加一个服务目录就能被接管，不用改启动脚本**
+3. 面板自己（:18611）与链式中继（:17891）
+
+启动顺序是 `chain → muse2api → *2api → panel`：链子先跑（muse2api 的出口靠它），
+面板排在最后——面板一启动就开始跑看门狗，muse2api 先在位，第一轮核验才有意义。
+
+**幂等**：端口已经在监听就跳过，不会重复拉起。可以反复执行。
+
+当前默认端口：
+
+| 服务 | 端口 | 说明 |
+|---|---|---|
+| 面板 | 18611 | 控制面，<http://127.0.0.1:18611> |
+| muse2api | 18610 | muse.ai 网页版反代（生图/生视频） |
+| chain | 17891 | 链式中继：本地 → 跳板 → 静态住宅 SOCKS5 |
+| deepseek2api | 18612 | DeepSeek 网页版聊天 |
+| mistral2api | 18613 | Mistral 网页版 |
+| perplexity2api | 18614 | Perplexity 网页版 |
+| grok2api | 18615 | Grok 网页版 |
+| qwen2api | 18616 | 通义千问网页版 |
+| kimi2api | 18617 | Kimi 网页版 |
+| doubao2api | 18618 | 豆包网页版 |
+| chatgpt2api | 18619 | ChatGPT 网页版 |
+| longcat2api | 18620 | LongCat 网页版 |
+
+日志在 `data/run/<服务名>.log`，pid 在 `data/run/<服务名>.pid`。
 
 ---
 
@@ -118,6 +171,29 @@ python tools\start_chain.py --stop
 
 凭据写在 `data/chain.env`（已被 .gitignore 排除，绝不入库）。
 
+### 直接粘 IPDEEP 的节点信息
+
+面板「跳板状态」页有 **IPDEEP 上游凭据** 卡片：从 IPDEEP 账号后台点「切换格式」，
+把节点信息原样粘进去即可，**两种格式都认**：
+
+| 供应商给的格式 | 例子 |
+|---|---|
+| `主机:端口:用户名:密码` | `1.2.3.4:7085:ipdeep-abc:xyz` |
+| `用户名:密码@主机:端口` | `ipdeep-abc:xyz@1.2.3.4:7085` |
+
+- 「只识别格式」只解析不落盘，用来核对粘对了没有；
+- 「保存并重启链路」写入 `data/chain.env` 并重启链式中继（**中继只在启动时读凭据，
+  不重启等于没换**），随后实测上游节点是否还连得通；
+- 带 `socks5://` 前缀也接受；密码里含 `:` 或 `@` 不会拆错；
+- 面板只回显主机、端口和打码后的用户名，**密码永不回传前端**。
+
+想走命令行也行，两种格式都能直接喂给 `start_chain.py`：
+
+```powershell
+python tools\start_chain.py --socks-host 1.2.3.4 --socks-port 7085 `
+  --socks-user ipdeep-abc --socks-pass xyz
+```
+
 ---
 
 ## 六个面板
@@ -128,7 +204,7 @@ python tools\start_chain.py --stop
 | **出口保证** | **硬保证**：muse2api 的浏览器流量必须从你配置的静态住宅节点出去。四步核验 + 常驻看门狗 + 不符即停用账号 |
 | **账号登录** | 在面板里登录 muse.ai 并取回 cookie；多账号各自一套；直接导入账号池 |
 | **选点目录** | 供应商静态住宅节点全表，标注 Muse 合规、价格、CIDR，按价格排序 |
-| **跳板状态** | 跳板出口与链路三层健康（中继 → 跳板 → 上游节点），给出是否需要切换的建议 |
+| **跳板状态** | 跳板出口与链路三层健康（中继 → 跳板 → 上游节点），给出是否需要切换的建议；**IPDEEP 上游凭据** 卡片：直接粘贴供应商给的节点信息（两种格式都认），一键写入并重启链路 |
 | **服务控制** | muse2api 与链式中继的启停、PID、端口、启动时间；部署布局校验；接入信息与 API Key 的读取/生成 |
 
 ---
@@ -234,8 +310,14 @@ GET  /api/apikey                          读取当前 API Key 与接入地址
 POST /api/apikey/rotate                   重新生成 API Key（旧 Key 立即失效）
 GET  /api/catalog                         供应商节点目录
 GET  /api/hop                             跳板与链路健康
+GET  /api/ipdeep                          当前上游节点摘要（凭据打码）
+POST /api/ipdeep                          {text, apply} 解析/写入 IPDEEP 节点信息
 POST /api/service/{muse2api|chain}/{start|stop|restart}
 ```
+
+`POST /api/ipdeep` 的 `text` 是供应商给的那一串（`主机:端口:用户名:密码` 或
+`用户名:密码@主机:端口`）。`apply=false`（默认）只解析、不落盘；`apply=true`
+写入 `data/chain.env` 并重启链式中继，再回传上游是否可达。密码永不出现在响应里。
 
 ---
 
@@ -279,6 +361,7 @@ tools/
   start_chain.py     链路启动器
   ipdeep_catalog.py  供应商节点目录抓取
   _panel_smoke.py    冒烟测试
+  _ipdeep_format_test.py IPDEEP 两种凭据格式的单元测试（不联网、不碰真实配置）
   _precommit_gate.py 凭据闸门
   ...
 data/                面板自身数据（chain.env 等，含明文凭据，已 gitignore）

@@ -30,6 +30,15 @@ def post(path, timeout=90):
         return json.loads(resp.read().decode("utf-8", "replace"))
 
 
+def post_json(path, payload, timeout=90):
+    req = urllib.request.Request(
+        BASE + path, data=json.dumps(payload).encode("utf-8"),
+        headers={"User-Agent": "panel-smoke", "Content-Type": "application/json"},
+        method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
 def check(name, cond, detail=""):
     mark = "PASS" if cond else "FAIL"
     print("[%s] %-34s %s" % (mark, name, detail))
@@ -265,6 +274,54 @@ def main():
         check("/api/hop upstream reachable", bool(h.get("upstream_reachable")),
               "upstream=%s" % h.get("upstream_reachable"))
         check("/api/hop has a recommendation", bool(h.get("recommendation")))
+        if h.get("jump_alive"):
+            # ipinfo.io rate-limits this very exit; a running jump must still
+            # get its exit read through the fallback, or the page is blind.
+            check("/api/hop read the jump exit", bool(h.get("jump_exit")),
+                  "exit=%s" % ((h.get("jump_exit") or {}).get("exit_ip")))
+            if not h.get("jump_exit"):
+                # 「测不到」不得被写成「中国大陆」，端口在监听也不得说它不通
+                check("unreadable jump exit is not accused",
+                      h.get("mainland") is None and
+                      "端口不通" not in (h.get("recommendation") or ""),
+                      "mainland=%s" % h.get("mainland"))
+
+    # ---- /api/ipdeep -----------------------------------------------------
+    try:
+        ip = get("/api/ipdeep")
+    except Exception as exc:  # noqa: BLE001
+        check("/api/ipdeep reachable", False, str(exc)[:80])
+        ip = {}
+    if ip:
+        labels = [f.get("label") for f in (ip.get("formats") or [])]
+        check("/api/ipdeep lists both vendor formats",
+              labels == ["主机:端口:用户名:密码", "用户名:密码@主机:端口"],
+              "formats=%s" % labels)
+        check("/api/ipdeep reports whether a node is configured",
+              isinstance(ip.get("configured"), bool),
+              "configured=%s" % ip.get("configured"))
+        # 只解析、不落盘：冒烟测试绝不改真实的链路凭据。
+        a = post_json("/api/ipdeep", {"text": "1.2.3.4:1080:ipdeep-a:secret",
+                                      "apply": False})
+        check("/api/ipdeep parses 主机:端口:用户名:密码",
+              a.get("ok") and a.get("format") == "host-port-user-pass"
+              and a.get("host") == "1.2.3.4" and a.get("port") == "1080",
+              "format=%s host=%s" % (a.get("format"), a.get("host")))
+        b = post_json("/api/ipdeep", {"text": "ipdeep-a:secret@1.2.3.4:1080",
+                                      "apply": False})
+        check("/api/ipdeep parses 用户名:密码@主机:端口",
+              b.get("ok") and b.get("format") == "user-pass-host-port"
+              and b.get("host") == "1.2.3.4" and b.get("port") == "1080",
+              "format=%s host=%s" % (b.get("format"), b.get("host")))
+        check("/api/ipdeep never echoes the password",
+              "secret" not in json.dumps(a, ensure_ascii=False)
+              and "secret" not in json.dumps(b, ensure_ascii=False))
+        try:
+            post_json("/api/ipdeep", {"text": "1.2.3.4:1080", "apply": False})
+            check("/api/ipdeep rejects a broken paste", False, "no error raised")
+        except urllib.error.HTTPError as exc:
+            check("/api/ipdeep rejects a broken paste", exc.code == 400,
+                  "code=%s" % exc.code)
 
     # ---- /api/status -----------------------------------------------------
     try:

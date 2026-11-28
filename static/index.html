@@ -286,6 +286,22 @@ label.sw{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-
       <p class="sub">跳板出口与链路三层健康（中继 → 跳板 → 上游静态住宅节点）。</p>
       <div class="card" id="hopCard"><span class="spin"></span> 正在探测…</div>
       <div class="card">
+        <h3>IPDEEP 上游凭据</h3>
+        <p class="sub" style="margin-top:0">
+          在 IPDEEP 账号后台点「切换格式」，把节点信息原样粘进来即可 ——
+          两种格式都认：<code>主机:端口:用户名:密码</code> 与 <code>用户名:密码@主机:端口</code>。
+        </p>
+        <div class="row">
+          <input type="text" id="ipdeepInput" autocomplete="off" spellcheck="false"
+                 placeholder="例 1.2.3.4:1080:ipdeep-abc:xyz  或  ipdeep-abc:xyz@1.2.3.4:1080">
+          <button class="btn primary" id="ipdeepSave">保存并重启链路</button>
+          <button class="btn" id="ipdeepCheck">只识别格式</button>
+        </div>
+        <div class="hint">保存后写入 <code>data/chain.env</code> 并重启链式中继；密码只在本机使用，不回显、不写日志。</div>
+        <div id="ipdeepCurrent"></div>
+        <div id="ipdeepResult"></div>
+      </div>
+      <div class="card">
         <h3>购买入口</h3>
         <div class="note" style="margin-top:0">
           链路是 <b style="color:var(--text)">客户端 → 链式中继 → iKuuu 跳板 → IPDEEP 静态住宅</b>，
@@ -378,7 +394,7 @@ async function loadUpstreams() {
 }
 
 /* 上游的充值 / 购买入口：链路上要花钱的只有 IPDEEP 静态住宅与 iKuuu 跳板，
-   上游本身（Muse / DeepSeek…）的额度则要在各自官网买。 */
+   上游本身（Muse / DeepSeek / ChatGPT / LongCat…）的额度则要在各自官网买。 */
 function renderPurchaseLinks() {
   const box = $('#purchaseBody');
   if (!box) return;
@@ -1240,13 +1256,80 @@ async function loadHop() {
       '<div class="hstep"><span class="led ' + (d.upstream_reachable ? 'on' : 'off') + '"></span>上游节点 ' +
         esc(d.chain.upstream) + '</div>' +
       '</div>';
-    const noteCls = d.relay_alive && d.jump_alive && d.upstream_reachable ? '' : ' warn';
+    // 读不到出口也算没查清：提示框用警示色，不和「一切正常」共用同一种颜色
+    const noteCls = d.relay_alive && d.jump_alive && d.upstream_reachable &&
+      d.jump_exit_known !== false ? '' : ' warn';
     html += '<div class="note' + noteCls + '">' + esc(d.recommendation || '') + '</div>';
     card.innerHTML = html;
   } catch (e) {
     card.innerHTML = '<div class="err">探测失败：' + esc(e.message) + '</div>';
   }
+  loadIpdeep();
 }
+
+/* ---------- IPDEEP 上游凭据（两种粘贴格式） ---------- */
+async function loadIpdeep() {
+  const box = $('#ipdeepCurrent');
+  try {
+    const d = await api('/api/ipdeep');
+    if (!d.configured) {
+      box.innerHTML = '<div class="note warn">当前没有配置上游节点：买好节点后，' +
+        '把 IPDEEP 账号后台里的节点信息粘到下面。</div>';
+      return;
+    }
+    box.innerHTML = '<div class="note">当前上游节点：<code>' + esc(d.host) + ':' +
+      esc(d.port) + '</code>　用户 <code>' + esc(d.user_masked || '') +
+      '</code>　密码 <code>' + (d.password_set ? '已设置' : '未设置') + '</code></div>';
+  } catch (e) {
+    box.innerHTML = '<div class="err">读取当前配置失败：' + esc(e.message) + '</div>';
+  }
+}
+
+function ipdeepRender(d) {
+  const box = $('#ipdeepResult');
+  if (!d || d.ok === false) {
+    box.innerHTML = '<div class="note bad">✗ ' + esc((d && d.message) || '解析失败') + '</div>';
+    return;
+  }
+  let html = '<div class="note">识别格式：<b style="color:var(--text)">' +
+    esc(d.format_label || d.format || '') + '</b>　主机 <code>' + esc(d.host) + '</code>:' +
+    esc(d.port) + '　用户 <code>' + esc(d.user_masked || '') + '</code>　密码 <code>' +
+    esc(d.password_masked || '') + '</code></div>';
+  if (d.applied) {
+    html += '<div class="note' + (d.upstream_reachable === false ? ' warn' : '') + '">' +
+      esc(d.message || '') + '</div>';
+  }
+  box.innerHTML = html;
+}
+
+async function ipdeepSubmit(apply) {
+  const input = $('#ipdeepInput');
+  const out = $('#ipdeepResult');
+  const text = input.value.trim();
+  if (!text) { ipdeepRender({ ok: false, message: '先把 IPDEEP 节点信息粘进来' }); return; }
+  const btn = apply ? $('#ipdeepSave') : $('#ipdeepCheck');
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span>';
+  out.innerHTML = '<span class="spin"></span> 处理中…';
+  try {
+    const d = await api('/api/ipdeep', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: text, apply: !!apply }),
+    });
+    ipdeepRender(d);
+    if (d.applied) { input.value = ''; loadIpdeep(); loadHop(); }
+  } catch (e) {
+    ipdeepRender({ ok: false, message: e.message });
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+$('#ipdeepSave').addEventListener('click', () => ipdeepSubmit(true));
+$('#ipdeepCheck').addEventListener('click', () => ipdeepSubmit(false));
 
 /* ---------- 服务控制 ---------- */
 async function loadServices() {
