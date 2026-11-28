@@ -9,6 +9,7 @@ Starts nothing: it expects the panel to already be listening on
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 
 BASE = "http://127.0.0.1:18611"

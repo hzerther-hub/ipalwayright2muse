@@ -35,6 +35,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = HERE
 
 DEFAULT_ADMIN = "/admin"
+EGRESS_VALUES = ("none", "proxy", "static")
+# none: 国内直连，不要求代理，也不停用账号。
+# proxy: 必须给账号配一个代理，但不核对是不是那台静态住宅 IP。
+# static: muse2api 的规则，出口必须是配置的静态住宅节点。
+DEFAULT_EGRESS = {
+    "muse2api": "static",
+    "chatgpt2api": "proxy",
+    "deepseek2api": "none",
+    "longcat2api": "none",
+}
 
 
 def _muse_dir():
@@ -127,6 +137,9 @@ def load():
         merged["cwd"] = _resolve(spec.get("cwd"), REPO)
         merged["key_file"] = _resolve(spec.get("key_file"))
         merged["data_dir"] = _resolve(spec.get("data_dir"))
+        # 账号池文件不一定在服务自己的 data/ 下——chatgpt2api 与 longcat2api
+        # 共用 deepseek2api 部署里的凭证目录。
+        merged["accounts_file"] = _resolve(spec.get("accounts_file"))
         merged.setdefault("base",
                           "http://127.0.0.1:%s" % (merged.get("port") or 0))
         if merged.get("port"):
@@ -160,6 +173,46 @@ def _links_of(spec):
             if isinstance(label, str) and isinstance(url, str) and url:
                 out.append({"label": label, "url": url})
     return out
+
+
+def egress_of(upstream_id, spec=None):
+    """How strictly this upstream's traffic must leave the machine."""
+    if spec is None:
+        spec = get(upstream_id) or {}
+    value = str(spec.get("egress") or "").strip()
+    if value not in EGRESS_VALUES:
+        if upstream_id in DEFAULT_EGRESS:
+            value = DEFAULT_EGRESS[upstream_id]
+        elif spec.get("browser"):
+            value = "static"
+        else:
+            value = "none"
+    return value
+
+
+def set_egress(upstream_id, value):
+    """Persist the egress switch for one upstream. Returns False if invalid."""
+    if value not in EGRESS_VALUES or get(upstream_id) is None:
+        return False
+    path = os.path.join(REPO, "upstreams.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    spec = data.get(upstream_id)
+    if not isinstance(spec, dict):
+        spec = {}
+    spec["egress"] = value
+    data[upstream_id] = spec
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+    return True
 
 
 def get(upstream_id):

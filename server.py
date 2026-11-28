@@ -118,6 +118,7 @@ class Handler(BaseHTTPRequestHandler):
                 ids = upstreams.ids()
                 self._send_json({"upstreams": ids,
                                  "current": core.upstream_id(),
+                                 "egress": {uid: upstreams.egress_of(uid) for uid in ids},
                                  "links": {
                                      uid: (upstreams.get(uid) or {}).get("links") or []
                                      for uid in ids

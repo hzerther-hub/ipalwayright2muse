@@ -6,6 +6,8 @@ OpenAI 兼容 API，用来替代按量付费的官方 API。
 ```
 services/
   deepseek2api/     DeepSeek 网页版聊天      —— 接口已确认，对话链路待接
+  chatgpt2api/      ChatGPT                  —— 待抓包，订阅见定价页
+  longcat2api/      LongCat                  —— 待抓包，https://longcat.chat/
   mistral2api/      Mistral Le Chat          —— 待抓包
   perplexity2api/   Perplexity              —— 待抓包
   grok2api/         Grok                    —— 待抓包
@@ -57,6 +59,8 @@ python -m web2api.capture --site https://chat.deepseek.com/ \
 |---|---|---|---|
 | **Pavo** | ✅ | **73 条** `/v1/*`：`/v1/pixa/short-drama/*`（短剧/分镜/关键帧/角色/场景/道具）、`/v1/aigc/credits/*`（积分）、`/v1/chat/*`（对话）、`/v1/user/*`（登录/邀请码） | **API base 是 `https://api.pavo-ai.cn/api`**（有一层 `/api` 前缀，漏了会 000201）。模型目录与能力规格公开，无需登录；其余要 token |
 | **DeepSeek** | ✅ | `/api/v0/chat/completion`、`/api/v0/chat/continue`、`/api/v0/chat/create_pow_challenge`、`/api/v0/auth/ticket` | 需 auth token；每请求前有 PoW |
+| **ChatGPT** | ❌ | 未知 | Cloudflare 级防护，必须真浏览器会话。订阅与额度：[定价页](https://chatgpt.com/zh-CN/#pricing) |
+| **LongCat** | 页面可见 | 图片/视频生成尚未抓包 | 网页创作框有「图片生成」和「视频生成」，都能写提示词、上传参考图、选画幅（如 16:9），并显示每日体验次数。登录凭证放在 `deepseek2api/data/longcat-accounts.json` |
 | Mistral | ❌ 403 | 未知 | Cloudflare 级防护，必须真浏览器会话 |
 | Perplexity | ❌ 403 | 未知 | 同上 |
 | Grok | ❌ 403 | 未知 | 同上 |

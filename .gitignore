@@ -29,3 +29,7 @@ upstreams.json
 # 各服务自己的密钥文件
 services/*/.env
 services/*/data/
+
+# 运行时状态与探针抓包（工具每次运行都会重写，不属于源码）
+services/web-login-status.json
+services/deepseek2api/_mk_feed.json

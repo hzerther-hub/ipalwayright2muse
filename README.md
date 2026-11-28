@@ -79,7 +79,7 @@ tools\m2a-panel.cmd smoke  # 冒烟测试
 | `PROXY_VENDOR` | `静态住宅代理` | 上游供应商名称，只用于文案与目录佐证 |
 
 ```ini
-MUSE2API_DIR=E:\muse\muse2api
+MUSE2API_DIR=<muse2api 的目录>
 # 可选：锁定出口国家（如 JP / US / CA / SG / MX / AU）。留空 = 任意 Muse 开放地区
 REQUIRED_COUNTRY=
 PROXY_VENDOR=你的供应商名
@@ -90,7 +90,7 @@ PROXY_VENDOR=你的供应商名
 面板与 muse2api **平级放置，各自的目录名等于各自的仓库名**：
 
 ```
-E:\muse\
+<父目录>\
   ipalwayright2muse\   ← 面板（本仓库）
   muse2api\            ← muse2api 部署
 ```
@@ -316,6 +316,79 @@ panel.env            面板配置（已 gitignore）
 常规价节点只有国家/城市码与价格。面板按此如实展示，不臆造 CIDR。
 
 **公共源不认「住宅」。** 见上文判定口径。
+
+---
+
+## 常见问题：面板说「出口与配置的节点不一致」
+
+这是最容易被误导的一个症状，值得单独说。
+
+### 症状
+
+「出口保证」第 3 步报：
+
+```
+出口 IP 与配置的节点 203.0.113.45 不一致
+```
+
+面板自己测到的出口变成了**跳板（iKuuu）的 IP**，而不是静态住宅节点的 IP。
+
+### 真实原因：跑的是旧版中继
+
+链式中继是一个独立进程。**如果它是从 muse2api 目录里以 `__pycache__` 下的 `.pyc`
+启动的（命令行长这样）**：
+
+```
+python <muse2api 目录>\tools\__pycache__\chain_proxy.cpython-313.pyc
+```
+
+那它就不是本仓库的 `tools/chain_proxy.py`——旧版本不做 SOCKS5 跳板，流量
+止步于跳板，出口自然就是跳板 IP。
+
+本仓库的启动器 `tools/start_all.py` 拉起的是**本仓库的** `tools/chain_proxy.py`，
+带完整的 `跳板 → SOCKS5` 链路。
+
+### 怎么确认
+
+```powershell
+# 看 17891 到底是谁在听
+Get-NetTCPConnection -LocalPort 17891 -State Listen |
+  Select-Object OwningProcess
+Get-CimInstance Win32_Process -Filter "ProcessId=<上面的 PID>" |
+  Select-Object CommandLine
+```
+
+命令行里出现 `__pycache__` → 就是跑错了；出现 `ipalwayright2muse\tools\chain_proxy.py`
+→ 才是对的。
+
+### 怎么修
+
+```powershell
+python tools\start_all.py restart chain
+```
+
+### 顺带一个测量陷阱
+
+**用 PowerShell 的 `Invoke-WebRequest` + `$env:HTTP_PROXY` 测出来的出口 IP 是
+不可信的。** WinINET（系统代理）和 `HTTP_PROXY` 环境变量在 Windows 上是两套
+机制，`Invoke-WebRequest` 走哪条不确定——实测会拿到跳板 IP，让人误判中继坏了。
+
+**用 Python 显式指定代理测**，结论可靠：
+
+```powershell
+python -c "import urllib.request as u; o=u.build_opener(u.ProxyHandler({'http':'http://127.0.0.1:17891'})); print(o.open('http://ip-api.com/json/?fields=query',timeout=30).read().decode())"
+```
+
+- 经中继 `:17891` → 目标静态住宅 IP（本例 `203.0.113.45`）
+- 经跳板 `:7890` → 跳板 IP（本例 `198.51.100.7`）
+
+面板自己的 `/api/status` 走的是显式代理，所以它的读数是对的。
+
+### 另外：账号被停用不一定是真坏了
+
+看门狗实测到浏览器出口与目标节点不符时，会把账号 `enabled=false` 阻断生成。
+如果那次测的是**旧版中继**的出口，误伤就会发生。修好中继后到
+「账号登录」页把账号恢复即可。
 
 ---
 

@@ -1,4 +1,9 @@
-"""极简 Chrome DevTools Protocol 客户端（仅依赖 websocket-client / requests）。"""
+"""极简 Chrome DevTools Protocol 客户端（仅依赖 websocket-client / requests）。
+
+这两个依赖是**可选的**：面板本身零第三方依赖，只有「登录取 cookie」与
+「浏览器出口实测」这两个功能用得到它们。缺了就明确报缺哪个，而不是让
+整个面板起不来。
+"""
 from __future__ import annotations
 
 import json
@@ -6,8 +11,22 @@ import time
 
 import threading
 
-import requests
-import websocket
+try:
+    import requests
+except ImportError:  # optional - only the login/browser features need it
+    requests = None
+
+try:
+    import websocket
+except ImportError:  # optional
+    websocket = None
+
+
+def _missing(package, pip_name=None):
+    return RuntimeError(
+        "缺少可选依赖 %s——面板的登录与浏览器实测功能用不了，"
+        "其余功能不受影响。装它：pip install %s"
+        % (package, pip_name or package))
 
 
 class CDPError(RuntimeError):
@@ -16,6 +35,8 @@ class CDPError(RuntimeError):
 
 class CDP:
     def __init__(self, ws_url: str, timeout: float = 90.0, max_size: int = 256 << 20):
+        if websocket is None:
+            raise _missing("websocket-client")
         self.ws = websocket.create_connection(ws_url, timeout=timeout, max_size=max_size)
         self.timeout = timeout
         self._id = 0
@@ -70,4 +91,6 @@ class CDP:
 
 
 def http_json(url: str, timeout: float = 5.0):
+    if requests is None:
+        raise _missing("requests")
     return requests.get(url, timeout=timeout).json()

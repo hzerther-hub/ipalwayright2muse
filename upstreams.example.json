@@ -18,6 +18,45 @@
       "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "18612"
     ],
     "browser": false,
-    "note": "DeepSeek 网页版聊天（/api/v0/chat/completion），纯对话"
+    "note": "DeepSeek 网页版聊天（/api/v0/chat/completion），纯对话",
+    "links": {
+      "DeepSeek 官方充值": "https://platform.deepseek.com/top_up"
+    }
+  },
+  "chatgpt2api": {
+    "label": "chatgpt2api",
+    "base": "http://127.0.0.1:18619",
+    "admin": "/admin",
+    "health": "/healthz",
+    "key_env": "CHATGPT2API_KEY",
+    "key_file": "<chatgpt2api 的目录>/.env",
+    "cwd": "<chatgpt2api 的目录>",
+    "start": [
+      "python",
+      "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "18619"
+    ],
+    "browser": false,
+    "note": "ChatGPT 网页版聊天。订阅与额度在官网定价页购买",
+    "links": {
+      "ChatGPT 订阅与额度": "https://chatgpt.com/zh-CN/#pricing"
+    }
+  },
+  "longcat2api": {
+    "label": "longcat2api",
+    "base": "http://127.0.0.1:18620",
+    "admin": "/admin",
+    "health": "/healthz",
+    "key_env": "LONGCAT2API_KEY",
+    "key_file": "<longcat2api 的目录>/.env",
+    "cwd": "<longcat2api 的目录>",
+    "start": [
+      "python",
+      "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "18620"
+    ],
+    "browser": false,
+    "note": "LongCat 网页版：图片生成、视频生成（参考图、画幅、每日体验次数）与聊天",
+    "links": {
+      "LongCat": "https://longcat.chat/"
+    }
   }
 }

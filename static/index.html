@@ -24,12 +24,12 @@ body{
 .sidebar{
   width:216px;flex:0 0 216px;background:var(--bg2);
   border-right:1px solid var(--line);display:flex;flex-direction:column;
-  position:sticky;top:0;height:100vh;
+  position:sticky;top:0;height:100vh;overflow:auto;
 }
 .brand{padding:18px 16px 14px;border-bottom:1px solid var(--line)}
 .brand h1{margin:0;font-size:15px;letter-spacing:.3px}
 .brand p{margin:4px 0 0;font-size:11px;color:var(--muted)}
-.nav{padding:10px 8px;display:flex;flex-direction:column;gap:2px;flex:1}
+.nav{padding:10px 8px;display:flex;flex-direction:column;gap:2px}
 .nav button{
   appearance:none;border:0;background:transparent;color:var(--muted);
   text-align:left;padding:10px 12px;border-radius:9px;cursor:pointer;
@@ -142,6 +142,9 @@ label.sw{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-
 .note.bad{background:rgba(224,91,91,.09);border-color:rgba(224,91,91,.3);color:#f5a3a3}
 .err{color:#f07f7f;font-size:13px;padding:10px 0}
 .hint{color:var(--muted);font-size:12px;margin-top:8px}
+/* bare links (purchase entries, catalog table) carry no .btn class, so without
+   this they fall back to the UA's dark blue and vanish on the dark cards */
+.note a:not(.btn),td a:not(.btn){color:var(--accent)}
 .spin{display:inline-block;width:13px;height:13px;border:2px solid var(--line2);
   border-top-color:var(--accent);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px}
 @keyframes sp{to{transform:rotate(360deg)}}
@@ -397,7 +400,7 @@ function renderPurchaseLinks() {
   box.innerHTML =
     '<div style="margin-bottom:10px"><b>' + esc(CURRENT_UPSTREAM) + '</b> 额度充值</div>' +
     '<div class="row" style="flex-wrap:wrap;gap:10px">' + (rows.join('') || '<span class="muted">该上游未配置购买入口</span>') + '</div>' +
-    '<div style="margin:16px 0 10px"><b>出口链路采购</b>（两个上游共用）</div>' +
+    '<div style="margin:16px 0 10px"><b>出口链路采购</b>（各上游共用）</div>' +
     '<div class="row" style="flex-wrap:wrap;gap:10px">' + chainHtml + '</div>' +
     '<div class="hint">iKuuu 域名经常变动，以客户端内公告为准。</div>';
 }
@@ -1218,13 +1221,17 @@ async function loadHop() {
     const d = await api('/api/hop');
     const je = d.jump_exit || {};
     const cls = d.relay_alive && d.jump_alive ? 'ok' : 'warn';
+    // 测不到 ≠ 中国大陆：读不到出口时，既不能打红牌说它在大陆，也不能打绿牌说它不在。
+    let badge;
+    if (!d.jump_alive) badge = '<span class="badge bad">✗ 跳板未运行</span>';
+    else if (d.mainland === true) badge = '<span class="badge bad">✗ 中国大陆出口</span>';
+    else if (d.mainland === false) badge = '<span class="badge ok">✓ 非中国大陆</span>';
+    else badge = '<span class="badge warn">⚠ 出口未知</span>';
     let html = '<div class="hero"><div style="flex:1;min-width:260px">' +
       '<div class="ip">' + esc(je.exit_ip || '—') + '</div>' +
       '<div class="ip-sub">' + esc(je.country_code || '?') + ' · ' + esc(je.city || '-') +
       ' · ' + esc(je.org || '-') + '</div></div>' +
-      '<div>' + (d.mainland
-        ? '<span class="badge bad">✗ 中国大陆出口</span>'
-        : '<span class="badge ok">✓ 非中国大陆</span>') + '</div></div>';
+      '<div>' + badge + '</div></div>';
     html += '<div class="health">' +
       '<div class="hstep"><span class="led ' + (d.relay_alive ? 'on' : 'off') + '"></span>链式中继 ' +
         esc(d.chain.relay) + '</div>' +

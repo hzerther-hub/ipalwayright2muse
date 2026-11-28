@@ -93,7 +93,15 @@ def _muse_admin(method, path, payload=None, timeout=60):
 
 
 def _account_store():
-    """上游的账号池落盘文件（含代理口令，管理接口不回传）。"""
+    """上游的账号池落盘文件（含代理口令，管理接口不回传）。
+
+    必须按**当前选中的上游**取。早期版本硬编码读 muse2api 的 accounts.json，
+    于是切到 chatgpt2api 之类的上游时，拿到的还是 muse2api 的账号——
+    核验会把别的服务的账号判成「没有代理配置」，看门狗再把它们停用。
+    """
+    upstream = core.upstream_id()
+    if upstream != "muse2api":
+        return core.upstream_accounts(upstream)
     path = os.path.join(core.MUSE_DATA, "accounts.json")  # muse2api store
     try:
         with open(path, encoding="utf-8") as f:
@@ -140,13 +148,16 @@ def check_jump():
 
     jump_exit = {}
     if alive:
-        info = core._ipinfo_via_proxy(jump_proxy, timeout=20)
+        # ipinfo 对被测出口 IP 经常直接 429，这里走带 ip-api 回退的探测，
+        # 与本文件 IP_ECHO_ENDPOINTS 的多源口径一致
+        info = core.exit_ip(jump_proxy)
         if info and info.get("ip"):
             jump_exit = {
                 "exit_ip": info.get("ip"),
-                "country_code": (info.get("country") or "").upper(),
+                "country_code": (info.get("country_code") or "").upper(),
                 "city": info.get("city"),
                 "org": info.get("org"),
+                "source": info.get("source"),
             }
 
     country = jump_exit.get("country_code") or ""
@@ -293,9 +304,11 @@ def check_residential_ip():
         "no_proxy_flag": core._yes(pc.get("proxy")) is False,
         "no_vpn_flag": core._yes(pc.get("vpn")) is False,
         "no_tor_flag": not core._yes(pc.get("tor")),
-        "zero_fraud_score": fraud == 0,
-        "zero_proxycheck_risk": pc_risk == 0,
-        "not_blacklisted": (hits == 0),
+        # 测不到的源不算「不合规」——只是没测到。早期版本把「源不可达」记成
+        # 不合规，结果整张卡变红却说不出原因。判不合规必须有实测证据。
+        "zero_fraud_score": fraud is None or fraud == 0,
+        "zero_proxycheck_risk": pc_risk is None or pc_risk == 0,
+        "not_blacklisted": (hits is None or hits == 0),
         "vendor_has_target_country": bool(target_nodes),
     }
 
@@ -331,6 +344,12 @@ def check_residential_ip():
         problems.append("供应商目录里没有 %s 静态住宅节点" % country)
 
     notes = []
+    if fraud is None:
+        notes.append("scamalytics 测不到欺诈分（源不可达），未据此判不合规")
+    if pc_risk is None:
+        notes.append("proxycheck.io 测不到风险分（源不可达），未据此判不合规")
+    if hits is None:
+        notes.append("blocklist.de 测不到黑名单（源不可达），未据此判不合规")
     if ipapi.get("hosting"):
         notes.append("ip-api 标 hosting=true：静态住宅代理的 IP 段挂在机房 ASN 下，"
                      "这是常态，不代表不是住宅 IP")
@@ -749,13 +768,39 @@ def _browser_probe(proxy_server):
     return standalone
 
 
+def _egress_policy():
+    """none | proxy | static, for the upstream the panel is pointed at."""
+    import upstreams
+    return upstreams.egress_of(core.upstream_id())
+
+
 def check_browser_egress(status):
     """Measure what the account browser actually egresses through.
 
-    status: "match" | "mismatch" | "unavailable".
+    status: "match" | "mismatch" | "unavailable" | "skipped".
     Only "mismatch" is a hard failure - an unmeasurable browser is a soft
     problem and must never take a working account down.
+
+    The panel switch picks the rule:
+      none    不要求代理，也不停用账号（DeepSeek、LongCat）
+      proxy   账号必须配代理，但不核对静态住宅 IP（ChatGPT）
+      static  出口必须是配置的静态住宅节点（muse2api）
     """
+    policy = _egress_policy()
+    if policy == "none":
+        return {
+            "name": "G4 浏览器实流",
+            "ok": True,
+            "status": "skipped",
+            "egress": policy,
+            "checks": {"required": False},
+            "browser_ip": "",
+            "default_ip": "",
+            "node_ip": "",
+            "offenders": [],
+            "problems": [],
+        }
+
     node = ""
     cfg = core._chain_cfg()
     node = (cfg.get("CHAIN_SOCKS_HOST") or "").strip()
@@ -783,7 +828,9 @@ def check_browser_egress(status):
 
     for account in accounts:
         aid = account.get("id")
-        proxy = _full_proxy(aid)
+        # 代理配置跟着 /status 一起回来——那是**当前上游自己的**账号池，
+        # 比去读某个落盘文件可靠。落盘只作为兜底。
+        proxy = account.get("proxy") or _full_proxy(aid)
         server = proxy.get("server") or ""
         if not server:
             problems.append("账号 %s 没有代理配置" % (account.get("label") or aid))
@@ -791,6 +838,10 @@ def check_browser_egress(status):
                               "reason": "没有代理配置"})
             results.append({"id": aid, "label": account.get("label") or aid,
                             "status": "mismatch", "browser_ip": ""})
+            continue
+        if policy == "proxy":
+            results.append({"id": aid, "label": account.get("label") or aid,
+                            "status": "match", "browser_ip": ""})
             continue
 
         # engine.py routes the browser through its own relay so the browser
@@ -848,6 +899,7 @@ def check_browser_egress(status):
         "name": "G4 浏览器实流",
         "ok": status_text == "match",
         "status": status_text,
+        "egress": policy,
         "checks": {
             "has_enabled_account": bool(accounts),
             "ip_matches_node": status_text == "match",
@@ -893,6 +945,7 @@ def check_usable(status, browser_layer):
     broken_sessions = [a for a in accounts
                        if a["enabled"] and a["session_state"] == "failed"]
 
+    policy = _egress_policy()
     checks = {
         "service_running": bool(status) and "error" not in status,
         "browser_running": bool((status or {}).get("browser_running")),
@@ -902,15 +955,20 @@ def check_usable(status, browser_layer):
     }
     problems = []
     if not checks["service_running"]:
-        problems.append("muse2api 服务未运行")
-    if not checks["browser_running"]:
-        problems.append("muse2api 无头浏览器未运行，生成会失败")
-    if not checks["has_account"]:
-        problems.append("账号池为空")
-    if not checks["browser_egress_matches"]:
-        problems.extend(browser_layer.get("problems") or [])
-        if browser_layer.get("status") == "mismatch":
-            problems.append("浏览器实际出口与目标节点不符，已阻断该账号")
+        problems.append("上游服务未运行")
+    if policy == "static":
+        if not checks["browser_running"]:
+            problems.append("muse2api 无头浏览器未运行，生成会失败")
+        if not checks["browser_egress_matches"]:
+            problems.extend(browser_layer.get("problems") or [])
+            if browser_layer.get("status") == "mismatch":
+                problems.append("浏览器实际出口与目标节点不符，已阻断该账号")
+    else:
+        checks["browser_running"] = True
+        if policy == "none":
+            checks["browser_egress_matches"] = True
+        elif not checks["browser_egress_matches"]:
+            problems.extend(browser_layer.get("problems") or [])
     for account in broken_sessions:
         problems.append("账号 %s 的 Muse 会话校验失败" % account["label"])
 
@@ -993,11 +1051,15 @@ def verify(enforce=False):
 
 
 def enforce_report(report):
-    """Disable accounts whose browser egress is provably wrong.
+    """Disable accounts whose egress breaks the current upstream's switch.
 
-    Only a measured mismatch counts. An unmeasurable browser is a soft
-    problem and must not take a working account down.
+    none does not disable anyone. proxy disables only accounts with no
+    proxy. static disables a measured mismatch, including a missing proxy.
+    An unmeasurable browser is a soft problem and must not take a working
+    account down.
     """
+    if _egress_policy() == "none":
+        return []
     enforced = []
     for layer in report.get("layers") or []:
         if not layer.get("name", "").startswith("G4"):
@@ -1031,6 +1093,10 @@ class Watchdog:
     def __init__(self, interval=WATCHDOG_INTERVAL):
         self.interval = interval
         self._lock = threading.Lock()
+        # 核验很贵（实测出口 + 浏览器探测 + 二十多次外网请求）。看门狗的定时
+        # 触发与页面上的「立刻复检」不能同时跑——那会翻倍流量、开两个
+        # Chromium，还会同时对账号发两组停用指令。
+        self._verify_lock = threading.Lock()
         self._thread = None
         self._stop = threading.Event()
         self.latest = None
@@ -1048,9 +1114,13 @@ class Watchdog:
         self._stop.set()
 
     def _run(self):
+        # 面板刚起来时，各服务可能还没就位。立刻核验不但白跑一趟，还可能
+        # 在半启动状态下做出处置。等一小会儿再开始。
+        if self._stop.wait(min(30, self.interval)):
+            return
         while not self._stop.is_set():
             try:
-                report = verify(enforce=True)
+                report = self._verify(enforce=True)
                 with self._lock:
                     self.latest = report
                     self.history.insert(0, {
@@ -1068,6 +1138,12 @@ class Watchdog:
                                    "layers": [], "problems": [str(exc)]}
             self._stop.wait(self.interval)
 
+    def _verify(self, enforce):
+        """One verification at a time - the watchdog and a manual re-check
+        must not run concurrently."""
+        with self._verify_lock:
+            return verify(enforce=enforce)
+
     def snapshot(self):
         with self._lock:
             return {
@@ -1078,7 +1154,7 @@ class Watchdog:
             }
 
     def run_now(self, enforce=True):
-        report = verify(enforce=enforce)
+        report = self._verify(enforce=enforce)
         with self._lock:
             self.latest = report
             self.history.insert(0, {

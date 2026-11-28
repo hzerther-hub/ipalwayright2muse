@@ -264,14 +264,23 @@ def upstream_request(upstream_id, method, path, payload=None, timeout=60):
 
 
 def upstream_accounts(upstream_id):
-    """The upstream's account pool, straight from its own store on disk."""
+    """The upstream's account pool, straight from its own store on disk.
+
+    ``accounts_file`` wins when the upstream declares one: some services keep
+    their credentials outside their own directory (chatgpt2api and
+    longcat2api share the deepseek2api deployment's data folder).
+    """
     spec = upstreams.get(upstream_id)
     if not spec:
         return []
-    data_dir = spec.get("data_dir")
-    if not data_dir:
-        data_dir = os.path.join(spec.get("cwd") or "", "data")
-    path = os.path.join(data_dir, "accounts.json")
+    explicit = spec.get("accounts_file")
+    if explicit:
+        path = explicit
+    else:
+        data_dir = spec.get("data_dir")
+        if not data_dir:
+            data_dir = os.path.join(spec.get("cwd") or "", "data")
+        path = os.path.join(data_dir, "accounts.json")
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
@@ -1075,21 +1084,10 @@ def hop():
     cfg = _chain_cfg()
     jump_proxy = cfg.get("CHAIN_HTTP_PROXY") or "http://127.0.0.1:7890"
 
-    jump_exit = {}
-    try:
-        info = _ipinfo_via_proxy(jump_proxy, timeout=20)
-        if info and info.get("ip"):
-            jump_exit = {
-                "exit_ip": info.get("ip"),
-                "country_code": info.get("country"),
-                "city": info.get("city"),
-                "org": info.get("org"),
-            }
-    except Exception:  # noqa: BLE001
-        jump_exit = {}
+    jump_port = int(jump_proxy.rsplit(":", 1)[1] or 7890)
 
     relay_alive = _port_open(*RELAY_LISTEN)
-    jump_alive = _port_open("127.0.0.1", int(jump_proxy.rsplit(":", 1)[1] or 7890))
+    jump_alive = _port_open("127.0.0.1", jump_port)
 
     upstream_reachable = False
     if jump_alive:
@@ -1097,11 +1095,41 @@ def hop():
             cfg.get("CHAIN_SOCKS_HOST", ""), int(cfg.get("CHAIN_SOCKS_PORT", "1080") or 1080),
             cfg.get("CHAIN_SOCKS_USER", ""), cfg.get("CHAIN_SOCKS_PASS", ""), jump_proxy)
 
+    # ipinfo.io rate-limits the very exit being probed (429), so read it
+    # through exit_ip()'s ipinfo -> ip-api fallback like the other probes.
+    # Reading one source made a healthy jump look like a mainland exit.
+    jump_exit = {}
+    probe_error = ""
+    if jump_alive:
+        try:
+            info = exit_ip(jump_proxy)
+        except Exception as exc:  # noqa: BLE001
+            info = {"error": "%s: %s" % (type(exc).__name__, exc)}
+        if info.get("ip"):
+            jump_exit = {
+                "exit_ip": info.get("ip"),
+                "country_code": info.get("country_code"),
+                "city": info.get("city"),
+                "org": info.get("org"),
+                "source": info.get("source"),
+            }
+        else:
+            probe_error = info.get("error") or "探测源没有返回数据"
+
     country = (jump_exit.get("country_code") or "").upper()
-    mainland = country in ("CN", "")
+    # Unmeasurable is not mainland: no country means unknown, never "CN".
+    mainland = (country == "CN") if country else None
     recommendation = ""
-    if not jump_exit:
-        recommendation = "无法读取跳板出口 IP：跳板可能未启动或 7890 端口不通。"
+    if not jump_alive:
+        recommendation = ("iKuuu 核心未运行（%d 端口无监听），读不到跳板出口 IP，"
+                          "请启动 iKuuuVPN。" % jump_port)
+    elif not jump_exit:
+        recommendation = ("iKuuu 核心在运行（%d 端口有监听），但读不到跳板出口 IP："
+                          "多半是探测源（ipinfo.io / ip-api）限流或暂不可达，"
+                          "不代表跳板有问题，稍后刷新即可。" % jump_port)
+    elif mainland is None:
+        recommendation = ("读到跳板出口 %s，但查不到所属国家，无法判断是否中国大陆。"
+                          % jump_exit["exit_ip"])
     elif mainland:
         recommendation = ("跳板出口为中国大陆（%s），无法访问境外静态 IP 节点，"
                           "请在 iKuuuGUI 中切换到非中国大陆节点。" % (country or "未知"))
@@ -1120,7 +1148,9 @@ def hop():
         "relay_alive": relay_alive,
         "upstream_reachable": upstream_reachable,
         "jump_exit": jump_exit,
+        "jump_exit_known": bool(jump_exit),
         "mainland": mainland,
+        "probe_error": probe_error,
         "chain": {
             "relay": "%s:%d" % RELAY_LISTEN,
             "jump": jump_proxy,
@@ -1216,11 +1246,38 @@ def _listening_pid(port):
     return None
 
 
+_PID_START_CACHE = {}
+
+
+def _process_start_times(pids):
+    """Start times for several PIDs, in ONE PowerShell call.
+
+    Starting PowerShell costs ~1.8s on its own, so asking per PID made
+    /api/status take as many seconds as there were services. Batch it and
+    cache: a PID's start time never changes.
+    """
+    wanted = [int(p) for p in pids if p and int(p) not in _PID_START_CACHE]
+    if not wanted:
+        return
+    script = ";".join(
+        "$p=Get-Process -Id %d -ErrorAction SilentlyContinue; "
+        "if($p){Write-Output ('%d|'+$p.StartTime.ToString('s'))}" % (pid, pid)
+        for pid in wanted)
+    out = _run_text(["powershell", "-NoProfile", "-Command", script], timeout=30)
+    for line in (out or "").splitlines():
+        pid_text, _, stamp = line.strip().partition("|")
+        if pid_text.isdigit() and stamp:
+            _PID_START_CACHE[int(pid_text)] = stamp
+
+
 def _process_start_time(pid):
-    out = _run_text(
-        ["powershell", "-NoProfile", "-Command",
-         "(Get-Process -Id %d).StartTime.ToString('s')" % pid])
-    return out.strip() if out else None
+    if not pid:
+        return None
+    pid = int(pid)
+    if pid in _PID_START_CACHE:
+        return _PID_START_CACHE[pid]
+    _process_start_times([pid])
+    return _PID_START_CACHE.get(pid)
 
 
 def service_status(target):
@@ -1314,8 +1371,22 @@ def service_restart(target):
 
 def status():
     """Overall panel status - every registered upstream plus the relay."""
+    ids = upstreams.ids()
+    targets = list(ids) + ["chain"]
+    # One PowerShell call for every PID (each call costs ~1.8s of startup).
+    pids = []
+    for target in targets:
+        if target == "chain":
+            port = RELAY_LISTEN[1]
+        else:
+            port = _port_of(upstreams.get(target) or {})
+        pid = _listening_pid(port)
+        if pid:
+            pids.append(pid)
+    _process_start_times(pids)
+
     services = {}
-    for uid in upstreams.ids():
+    for uid in ids:
         services[uid] = service_status(uid)
     services["chain"] = service_status("chain")
     return {

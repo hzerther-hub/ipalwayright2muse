@@ -1,0 +1,983 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>deepseek2api · 控制台</title>
+<style>
+  :root{
+    --bg:#0a0e17; --panel:#121a2b; --panel2:#0f1626; --line:#20293d;
+    --text:#e7eaf3; --muted:#8590a8; --accent:#4f8cff; --ok:#34d399;
+    --bad:#f87171; --warn:#fbbf24; --radius:12px;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;color:var(--text);
+    font:14px/1.6 "Segoe UI",system-ui,"Microsoft YaHei",sans-serif;
+    background:radial-gradient(1200px 600px at 15% -10%,#152140 0%,var(--bg) 55%) no-repeat,var(--bg);
+    min-height:100vh;
+  }
+  header{
+    position:sticky;top:0;z-index:5;backdrop-filter:blur(14px);
+    background:rgba(10,14,23,.86);border-bottom:1px solid var(--line);
+  }
+  .hwrap{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:14px 22px}
+  .logo{display:flex;align-items:center;gap:10px;font-weight:650;font-size:17px}
+  .dot{width:10px;height:10px;border-radius:50%;background:linear-gradient(135deg,var(--accent),#a78bfa)}
+  .logo small{color:var(--muted);font-weight:400;font-size:12px}
+  .keybox{margin-left:auto;display:flex;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:4px 6px 4px 11px;max-width:100%}
+  .keybox.miss{border-color:var(--warn)}
+  .keybox.ok{border-color:var(--ok)}
+  .keybox input{background:transparent;border:0;color:var(--text);outline:none;width:240px;min-width:0;flex-shrink:1;font:12.5px ui-monospace,Consolas,monospace}
+  button,input,textarea{font:inherit}
+  button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:7px 12px;cursor:pointer;white-space:nowrap;flex:none}
+  button.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+  button.bad{background:transparent;color:var(--bad);border:1px solid var(--bad)}
+  main{padding:22px;max-width:1080px}
+  .copyrow{display:flex;gap:8px;align-items:center;margin:8px 0}
+  .copyrow input{flex:1}
+  .copyrow button{flex:none;white-space:nowrap}
+  .tests{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}
+  .log{white-space:pre-wrap;background:#0b1020;border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:72px;font:12px/1.5 ui-monospace,Consolas,monospace;max-height:280px;overflow:auto}
+  .banner{display:none;margin-bottom:16px;padding:12px 14px;border:1px solid rgba(251,191,36,.45);border-radius:var(--radius);background:rgba(251,191,36,.08)}
+  .banner.show{display:block}
+  .card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;margin-bottom:14px}
+  h2{margin:0 0 6px;font-size:15px}
+  .hint{color:var(--muted);font-size:12.5px;margin:0 0 12px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+  label{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}
+  input[type=text],input[type=password],textarea{
+    width:100%;background:#0b1020;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;
+  }
+  textarea{min-height:72px;font-family:ui-monospace,Consolas,monospace;font-size:12px}
+  .grow{flex:1;min-width:180px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--muted);font-weight:500}
+  .pill{display:inline-block;border-radius:999px;padding:1px 8px;font-size:12px;border:1px solid var(--line);color:var(--muted)}
+  .pill.on{color:var(--ok);border-color:rgba(52,211,153,.4)}
+  .pill.off{color:var(--bad);border-color:rgba(248,113,113,.4)}
+  .empty{color:var(--muted)}
+  code{font-family:ui-monospace,Consolas,monospace;font-size:12px}
+  code.mcopy{cursor:pointer}
+  code.mcopy:hover{color:var(--accent);text-decoration:underline}
+  select{background:#0b1020;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit;outline:none;cursor:pointer}
+  .err{color:var(--bad);margin-top:8px}
+  .sites{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}
+  .site{border:1px solid var(--line);border-radius:10px;padding:12px;background:#0b1020}
+  .site b{display:block;margin-bottom:4px}
+  .site .url{color:var(--accent);font-size:12px;word-break:break-all}
+  .tog{display:inline-flex;align-items:center;gap:8px;color:var(--text);font-size:13px;cursor:pointer}
+  .tog input{appearance:none;width:36px;height:20px;border-radius:99px;background:#2a3550;position:relative;cursor:pointer;margin:0;flex:none}
+  .tog input:checked{background:#2563eb}
+  .tog input:before{content:"";position:absolute;width:16px;height:16px;border-radius:50%;background:#fff;top:2px;left:2px;transition:.15s}
+  .tog input:checked:before{left:18px}
+</style>
+</head>
+<body>
+<header>
+  <div class="hwrap">
+    <div class="logo"><span class="dot"></span> deepseek2api <small>控制台</small></div>
+    <button type="button" class="ghost" onclick="manualRefresh(this)" title="重新拉取状态和用量">刷新</button>
+    <select id="sectionSelect" title="展开/收起功能区">
+      <option value="">＋ 展开功能区 ▾</option>
+      <option value="webLogin">网页登录</option>
+      <option value="apiKey">API Key 接入</option>
+      <option value="program">程序调用</option>
+      <option value="models">全部模型</option>
+      <option value="tests">功能测试</option>
+      <option value="checkin">每日签到</option>
+    </select>
+    <button type="button" class="ghost" onclick="openHelpPage()">帮助</button>
+    <div class="keybox miss" id="keyBox">
+      <input id="key" type="password" placeholder="管理密钥 m2a_…（不是网页 token）" spellcheck="false" autocomplete="off">
+      <button type="button" onclick="saveKey()">保存</button>
+    </div>
+  </div>
+</header>
+<main>
+  <div class="card" id="proxyCard">
+    <h2>代理</h2>
+    <p class="hint">默认：国内通道直连（DeepSeek、LongCat、智谱、豆包、即梦、硅基流动），海外通道走代理（ChatGPT、Gemini、Gmail、GitHub、Groq、OpenRouter）。开关保存后 API 档立即生效，右侧浏览器标签需重启桌面壳生效。</p>
+    <div class="tests" id="proxyTogs"></div>
+    <div style="margin-top:12px">
+      <label>代理地址</label>
+      <div class="copyrow">
+        <input id="proxyUrl" type="text" placeholder="留空则用系统代理" spellcheck="false">
+        <button type="button" onclick="saveProxy()">保存</button>
+      </div>
+      <p class="hint" style="margin-top:6px">当前使用 <code id="effectiveProxy">__SYSTEM_PROXY__</code>。输入框留空就跟着系统代理走。</p>
+      <p class="hint" style="margin-top:6px">出口位置：代理 <span id="geoProxy">查询中…</span>｜本机直连 <span id="geoDirect">查询中…</span></p>
+      <p class="hint" id="proxyMsg"></p>
+    </div>
+  </div>
+
+  <div class="banner" id="authBanner">
+    <b>需要先填入 API Key，页面才能读到数据。</b>
+    <div class="hint" style="margin:4px 0 0">Key 在本服务目录的 <code>.env</code> 里，变量名 <code>DEEPSEEK2API_KEY</code>。保存后只记在这台浏览器。</div>
+  </div>
+
+  <div class="card" id="programCard" style="display:none">
+    <h2>给其它程序调用</h2>
+    <p class="hint">OpenAI 兼容接口。Header 用 <code>Authorization: Bearer API Key</code>。这是本服务的管理密钥，不是网页登录 token。</p>
+    <label>接口地址</label>
+    <div class="copyrow"><input id="baseUrl" type="text" readonly><button type="button" class="ghost" data-copy="baseUrl">复制</button></div>
+    <label>API Key</label>
+    <div class="copyrow"><input id="callKey" type="text" readonly><button type="button" class="ghost" data-copy="callKey">复制</button></div>
+    <label>模型列表（通用 GET /v1/models）</label>
+    <div class="copyrow"><input id="modelsUrl" type="text" readonly><button type="button" class="ghost" data-copy="modelsUrl">复制</button></div>
+    <label>对话</label>
+    <div class="copyrow"><input id="chatUrl" type="text" readonly><button type="button" class="ghost" data-copy="chatUrl">复制</button></div>
+    <label>生图</label>
+    <div class="copyrow"><input id="imgUrl" type="text" readonly><button type="button" class="ghost" data-copy="imgUrl">复制</button></div>
+    <label>生视频</label>
+    <div class="copyrow"><input id="vidUrl" type="text" readonly><button type="button" class="ghost" data-copy="vidUrl">复制</button></div>
+    <label>调用示例</label>
+    <textarea id="curlBox" readonly style="min-height:150px"></textarea>
+    <div class="row" style="margin-top:8px"><button type="button" class="ghost" data-copy="curlBox">复制示例</button></div>
+  </div>
+
+  <div class="card" id="testsCard" style="display:none">
+    <h2>功能测试</h2>
+    <p class="hint">直接打本机接口。「查看全部模型」走通用的 GET /v1/models。生图/生视频/深度研究会扣对应平台额度（LongCat 每日次数、豆包/即梦积分池、智谱图片额度）；豆包图/视频额度 11-28 恢复。带 provider/ 前缀的走官方 API 档。</p>
+    <div class="tests" id="testBtns"></div>
+    <div class="log" id="testLog">还没测。</div>
+  </div>
+
+  <div class="card" id="checkinCard" style="display:none">
+    <h2>每日签到 · 领积分</h2>
+    <p class="hint">一键给桌面壳右侧所有已登录站点点签到（OpenMusic 走礼包弹窗专属逻辑；「社媒推广」需要真人发 Reddit 帖，不自动化）。每天自动跑一次（桌面壳开着才有得签），这里也可手动触发。某站没有签到入口会如实标出，不影响其它站。</p>
+    <div class="sites" id="checkinSites" style="margin:10px 0"><span class="empty">还没跑过。</span></div>
+    <p class="hint" id="checkinMeta"></p>
+    <button type="button" onclick="runCheckin(this)">立即全部签到</button>
+  </div>
+
+  <div class="card" id="webLoginCard" style="display:none">
+    <h2>网页登录</h2>
+    <p class="hint">点「打开登录窗口」，会在这个窗口右侧对应的标签里打开，不另弹浏览器。登录完成后，cookie 和 token 只从右侧的 ChatGPT、LongCat、DeepSeek 这三个页面读取。页面只显示有没有拿到，不显示内容。</p>
+    <div class="sites" id="loginSites"></div>
+    <div class="err" id="loginErr"></div>
+    <div id="openmusicPanel" style="margin-top:12px;border-top:1px solid #243049;padding-top:12px">
+      <b>OpenMusic · 我生成的歌</b>
+      <p class="hint">读取右侧 OpenMusic 账号里已经生成的歌：可在线播放，也可存到本地文件夹（<code>data/openmusic-mp3</code>）。一次生歌出 2 首。</p>
+      <div style="margin:8px 0">
+        <button type="button" onclick="loadOmSongs(this)">读取我生成的歌</button>
+        <button type="button" class="ghost" onclick="omDownloadAll()">全部存到本地</button>
+      </div>
+      <div id="omSongs"><span class="empty">还没读取。</span></div>
+      <div class="err" id="omErr"></div>
+    </div>
+    <div id="redditPanel" style="display:none;margin-top:12px;border-top:1px solid #243049;padding-top:12px">
+      <b>Reddit 帖子生成 · OpenMusic 社媒推广</b>
+      <p class="hint">流程：抓推广链接 → 生成文案 → 你发到<b>允许分享</b>的 Reddit 子版（r/Music 这类大区禁推广，会被删帖导致校验失败）→ 把帖子 URL 粘回 OpenMusic「社媒推广」校验拿积分。发帖前人工过一遍文案。</p>
+      <div class="copyrow"><input id="promoUrl" type="text" placeholder="专属推广链接（点「抓链接」自动填，或从弹窗手动复制粘贴）" spellcheck="false"><button type="button" class="ghost" onclick="fetchPromo()">抓链接</button></div>
+      <div style="margin:8px 0"><button type="button" onclick="genReddit(this)">生成 Reddit 帖子</button> <button type="button" class="ghost" data-copy="redditBox">复制全文</button></div>
+      <textarea id="redditBox" readonly style="min-height:180px" placeholder="生成结果：TITLE + BODY，发帖后把 Reddit 帖子链接粘回 OpenMusic。"></textarea>
+      <div class="err" id="redditErr"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>服务</h2>
+    <p class="hint">网页版聊天、图片、视频、语音转到 OpenAI 兼容接口。LongCat 的比例、风格、视频生成/续写、参考图、深度研究都在 <code>/v1/longcat/options</code>。</p>
+    <div id="svc">正在读取…</div>
+  </div>
+
+    <div class="card" id="apiKeyCard" style="display:none">
+    <h2>API Key 接入</h2>
+    <p class="hint">官方免费档，贴上 key 就能用，模型会出现在下面的「全部模型」里，调用时用 <code>provider/模型ID</code>。海外三家走 ChatGPT 那路代理，国内两家直连。点「申请」后 15 分钟内在右侧创建 key，<b>软件会自动捕获填入</b>（也可手动复制粘贴）。</p>
+    <div id="apiKeyRows" class="empty">填入 API Key 后显示。</div>
+    <div class="hint" id="captureStatus"></div>
+    <div style="margin-top:10px">
+      <button type="button" onclick="saveApiKeys()">保存 API Key</button>
+      <span class="err" id="apiKeyErr"></span>
+    </div>
+    <div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+      <button type="button" onclick="gmailFill(this)">Gmail 读验证码并自动填入</button>
+      <span class="hint">右侧标签出现邮箱验证码时点此：用左侧登录的 Gmail 读最新验证码（默认找 GitHub 的），填入并提交。</span>
+      <div class="err" id="gmailErr"></div>
+    </div>
+  </div>
+
+  <div class="card" id="modelsCard" style="display:none">
+    <h2>全部模型</h2>
+    <p class="hint">其它程序用 GET /v1/models 拉取同一份列表，Header 带 API Key。「检测可用性」按通道实测：API 档发小请求验证 key/额度，网页档查凭据。</p>
+    <div style="margin:0 0 10px"><button type="button" class="ghost" onclick="checkModels(this)">检测可用性</button></div>
+    <div id="models" class="empty">填入 API Key 后显示。</div>
+  </div>
+
+  <div class="card">
+    <h2>账号池</h2>
+    <p class="hint">会话凭据是网页版的 token 或 cookie。没有可用会话时，对话接口返回 503。</p>
+    <div id="accounts" class="empty">填入 API Key 后显示。</div>
+    <form id="addForm" style="margin-top:14px" onsubmit="return addAccount(event)">
+      <div class="row">
+        <div class="grow"><label>标签</label><input id="label" type="text" placeholder="例如 acc-01"></div>
+        <div class="grow"><label>token</label><input id="token" type="password" placeholder="网页版 auth token，可空" autocomplete="off"></div>
+      </div>
+      <div style="margin-top:10px"><label>cookies JSON，可空</label><textarea id="cookies" placeholder='{"session":"..."}'></textarea></div>
+      <div class="row" style="margin-top:10px">
+        <button type="submit">添加账号</button>
+        <span class="err" id="addErr"></span>
+      </div>
+    </form>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const STORE = 'deepseek2api_key';
+let KEY = localStorage.getItem(STORE) || new URLSearchParams(location.search).get('key') || '';
+$('key').value = KEY;
+
+function setAuth(ok){
+  $('authBanner').classList.toggle('show', !ok);
+  $('keyBox').classList.toggle('ok', !!ok);
+  $('keyBox').classList.toggle('miss', !ok);
+}
+function normalizeKey(raw){
+  let v = String(raw || '').trim();
+  const mark = 'DEEPSEEK2API_KEY=';
+  const at = v.indexOf(mark);
+  if (at >= 0) v = v.slice(at + mark.length).trim();
+  return v.replace(/^['"]|['"]$/g, '');
+}
+function proxyPayload(){
+  const states = {};
+  document.querySelectorAll('#proxyTogs input').forEach(cb => {
+    states[cb.id.slice(3)] = cb.checked;
+  });
+  return {states: states, proxy: $('proxyUrl').value.trim()};
+}
+function renderProxy(data){
+  data = data || {};
+  const labels = data.labels || {};
+  window.__PROXY_LABELS = labels;
+  const togs = Object.keys(labels).map(site =>
+    '<label class="tog"><input type="checkbox" id="sw-' + site + '"' + (data[site] ? ' checked' : '') + '> <span class="togtext">' + esc(labels[site]) + '：' + (data[site] ? '使用代理' : '直连') + '</span></label>'
+  ).join('');
+  $('proxyTogs').innerHTML = togs;
+  $('proxyUrl').value = data.proxy || '';
+  const using = data.effective || data.system_proxy || $('effectiveProxy').textContent;
+  if (using) $('effectiveProxy').textContent = using;
+}
+function flagOf(code){
+  if (!code || code.length !== 2) return '';
+  return [...code.toUpperCase()].map(c => String.fromCodePoint(127397 + c.charCodeAt(0))).join('');
+}
+function geoText(row){
+  if (!row || row.error) return '查询失败';
+  const f = flagOf(row.code);
+  return f + ' ' + (row.country || '') + (row.city ? '·' + row.city : '') + '（' + (row.ip || '') + '）';
+}
+async function loadGeo(){
+  try {
+    const g = await api('/admin/proxy/geo');
+    $('geoProxy').textContent = geoText(g.proxy);
+    $('geoDirect').textContent = geoText(g.direct);
+  } catch (e) {}
+}
+async function loadProxy(){
+  if (!KEY){
+    renderProxy({labels: {}, proxy: ''});
+    return;
+  }
+  try {
+    renderProxy(await api('/admin/proxy'));
+    loadGeo();
+    $('proxyMsg').textContent = '';
+  } catch (e) {
+    $('proxyMsg').textContent = e.message;
+  }
+}
+async function saveProxy(){
+  $('proxyMsg').textContent = '';
+  if (!KEY){
+    $('proxyMsg').textContent = '先在右上角保存管理密钥。';
+    return;
+  }
+  const body = proxyPayload();
+  const system = ($('effectiveProxy').textContent || '').trim();
+  const anyOn = Object.values(body.states).some(v => v);
+  if (anyOn && !body.proxy && (!system || system === '未检测到')){
+    $('proxyMsg').textContent = '没有读到系统代理，请填写代理地址。';
+    return;
+  }
+  try {
+    const data = await api('/admin/proxy', {method:'PUT', body: JSON.stringify(body)});
+    renderProxy(data);
+    loadGeo();
+    $('proxyMsg').textContent = '已保存。API 档立即生效；右侧浏览器标签需重启桌面壳生效。';
+  } catch (e) {
+    $('proxyMsg').textContent = e.message;
+  }
+}
+document.getElementById('proxyTogs').addEventListener('change', (e) => {
+  const cb = e.target;
+  if (cb.id && cb.id.startsWith('sw-')) {
+    const span = cb.parentElement.querySelector('.togtext');
+    const site = cb.id.slice(3);
+    const label = (window.__PROXY_LABELS || {})[site] || site;
+    if (span) span.textContent = label + '：' + (cb.checked ? '使用代理' : '直连');
+  }
+  saveProxy();
+});
+
+function saveKey(){
+  KEY = normalizeKey($('key').value);
+  $('key').value = KEY;
+  localStorage.setItem(STORE, KEY);
+  refresh();
+}
+async function api(path, opts){
+  opts = opts || {};
+  opts.headers = Object.assign({'Content-Type':'application/json'}, opts.headers || {});
+  if (KEY) opts.headers.Authorization = 'Bearer ' + KEY;
+  let r;
+  try {
+    r = await fetch(path, opts);
+  } catch (e) {
+    throw new Error('连不上本机服务（页面刷新或服务刚重启时会出现）。请再点一次测试。');
+  }
+  const text = await r.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch (e) {}
+  if (r.status === 401){
+    setAuth(false);
+    throw new Error('API Key 未填写或填写错误');
+  }
+  setAuth(true);
+  if (!r.ok){
+    const msg = (data && (data.detail || data.message)) || text || ('HTTP ' + r.status);
+    throw new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+  }
+  return data;
+}
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function pill(on, text){
+  return '<span class="pill ' + (on ? 'on' : 'off') + '">' + esc(text) + '</span>';
+}
+function fillCallInfo(info){
+  const origin = (info && info.base_url) || location.origin;
+  const shown = (info && info.api_key) || KEY || '';
+  if (shown && !KEY){
+    KEY = shown;
+    $('key').value = shown;
+    localStorage.setItem(STORE, shown);
+  }
+  $('baseUrl').value = origin;
+  $('callKey').value = shown;
+  $('modelsUrl').value = (info && info.models_url) || (origin + '/v1/models');
+  $('chatUrl').value = (info && info.chat_url) || (origin + '/v1/chat/completions');
+  $('imgUrl').value = (info && info.images_url) || (origin + '/v1/images/generations');
+  $('vidUrl').value = (info && info.videos_url) || (origin + '/v1/videos');
+  const keyForCurl = shown || '你的APIKey';
+  $('curlBox').value =
+    'curl ' + origin + '/v1/models \\\n' +
+    '  -H "Authorization: Bearer ' + keyForCurl + '"\n\n' +
+    'curl ' + origin + '/v1/chat/completions \\\n' +
+    '  -H "Authorization: Bearer ' + keyForCurl + '" \\\n' +
+    '  -H "Content-Type: application/json" \\\n' +
+    '  -d "{\\"model\\":\\"deepseek-chat\\",\\"messages\\":[{\\"role\\":\\"user\\",\\"content\\":\\"你好\\"}]}"';
+}
+async function loadConnect(){
+  try {
+    const info = await fetch('/admin/connect').then(r => r.json());
+    fillCallInfo(info);
+    return info;
+  } catch (e) {
+    fillCallInfo(null);
+    return null;
+  }
+}
+async function copyText(text){
+  text = text == null ? '' : String(text);
+  if (!text) return false;
+  // QtWebEngine 内嵌浏览器的 navigator.clipboard / execCommand 写不进系统剪贴板，
+  // 统一交给后端 Python 写（POST /admin/clipboard，实测可靠），失败再退回浏览器内复制。
+  try {
+    await api('/admin/clipboard', {method: 'POST', body: JSON.stringify({text: text})});
+    return true;
+  } catch (e) {}
+  try { await navigator.clipboard.writeText(text); return true; } catch (e2) {}
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:99';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e3) {}
+  document.body.removeChild(ta);
+  return ok;
+}
+async function copyField(id){
+  const el = $(id);
+  return copyText(el.value || el.textContent || '');
+}
+const TESTS = [
+  {id:'models', label:'查看全部模型', kind:'models'},
+  {id:'ds', label:'DeepSeek 对话', kind:'chat', model:'deepseek-chat', prompt:'只回复一个字：好'},
+  {id:'gpt', label:'ChatGPT 对话', kind:'chat', model:'chatgpt', prompt:'只回复一个字：好'},
+  {id:'lc', label:'LongCat 对话', kind:'chat', model:'longcat-chat', prompt:'只回复一个字：好'},
+  {id:'zp', label:'智谱清言 对话', kind:'chat', model:'zhipu-chat', prompt:'只回复一个字：好'},
+  {id:'db', label:'豆包 对话', kind:'chat', model:'doubao-chat', prompt:'只回复一个字：好'},
+  {id:'gm', label:'Gemini 对话', kind:'chat', model:'gemini-chat', prompt:'只回复一个字：好'},
+  {id:'gmimg', label:'Gemini 生图', kind:'chat', model:'gemini-image', prompt:'a cute orange cat, minimal style'},
+  {id:'gq', label:'Groq 对话', kind:'chat', model:'groq/openai/gpt-oss-120b', prompt:'只回复一个字：好'},
+  {id:'or', label:'OpenRouter 对话', kind:'chat', model:'openrouter/baidu/ernie-5.5-flash-preview:free', prompt:'只回复一个字：好'},
+  {id:'sf', label:'硅基流动 对话', kind:'chat', model:'siliconflow/Qwen/Qwen2.5-7B-Instruct', prompt:'只回复一个字：好'},
+  {id:'lcimg', label:'LongCat 生图', kind:'image', prompt:'一只简笔画橘猫', size:'1:1', style:'default'},
+  {id:'lcvid', label:'LongCat 生视频', kind:'video', prompt:'湖面轻轻起一层波纹', size:'16:9', mode:'single'},
+  {id:'lcres', label:'LongCat 深度研究', kind:'chat', model:'longcat-research', prompt:'用三句话介绍猫科动物'},
+  {id:'zpimg', label:'智谱 生图', kind:'chat', model:'zhipu-image', prompt:'一只简笔画橘猫'},
+  {id:'dbimg', label:'豆包 生图', kind:'chat', model:'doubao-image', prompt:'一只简笔画橘猫'},
+  {id:'jmimg', label:'即梦 生图', kind:'chat', model:'jimeng-image', prompt:'一只简笔画橘猫'},
+  {id:'dbvid', label:'豆包 生视频', kind:'chat', model:'doubao-video', prompt:'湖面轻轻起一层波纹，5秒'},
+  {id:'jmvid', label:'即梦 生视频', kind:'chat', model:'jimeng-video', prompt:'湖面轻轻起一层波纹，5秒'},
+  {id:'ommusic', label:'OpenMusic 生歌（网页档，耗免费额度）', kind:'chat', model:'openmusic-music', prompt:'A warm acoustic folk song about a journey'},
+  {id:'omapi', label:'OpenMusic 生歌（API 档，$0.10/首）', kind:'chat', model:'openmusic/V2_5', prompt:'A short cheerful piano loop, instrumental'},
+  {id:'samusic', label:'SunoApi 生歌（自建池 ⚠️后果自付）', kind:'chat', model:'sunoapi-music', prompt:'A warm acoustic folk song about a journey'},
+  {id:'mmusic', label:'Mureka 生歌（网页档，每日免费金币）', kind:'chat', model:'mureka-music', prompt:'一首关于漂泊的中文民谣'},
+  {id:'soapi', label:'SunoAPI.org 生歌（应急档，按量扣费）', kind:'chat', model:'sunoapiorg/V6', prompt:'A short cheerful piano loop, instrumental'},
+  {id:'mauto', label:'music-auto 智能路由（按策略选通道）', kind:'chat', model:'music-auto', prompt:'一首轻快的钢琴小样，demo 用'},
+];
+function renderTests(){
+  $('testBtns').innerHTML = TESTS.map(t =>
+    '<button type="button" data-test="' + t.id + '">' + esc(t.label) + '</button>'
+  ).join('');
+  $('testBtns').querySelectorAll('button[data-test]').forEach(btn => {
+    btn.onclick = () => runTest(btn.getAttribute('data-test'), btn);
+  });
+  document.querySelectorAll('button[data-copy]').forEach(btn => {
+    btn.onclick = () => copyField(btn.getAttribute('data-copy'));
+  });
+}
+function testOut(line){
+  const el = $('testLog');
+  const stamp = new Date().toLocaleTimeString();
+  el.textContent = (el.textContent === '还没测。' ? '' : el.textContent + '\n') + stamp + '  ' + line;
+  el.scrollTop = el.scrollHeight;
+}
+function appendAudioLinks(text){
+  // 生歌结果里的音频直链：日志下方给可点下载 + 内嵌播放器，方便直接把歌存下来
+  const el = $('testLog');
+  if (!el) return;
+  const urls = (String(text).match(/https?:\/\/[^\s)]+?\.(?:mp3|wav|m4a|ogg|flac)(?:\?[^\s)]*)?/gi) || []);
+  urls.forEach(u => {
+    const wrap = document.createElement('div');
+    wrap.style.margin = '6px 0';
+    const a = document.createElement('a');
+    a.href = u;
+    a.textContent = '⬇ 下载 ' + decodeURIComponent(u.split('/').pop().split('?')[0]).slice(0, 50);
+    a.target = '_blank';
+    a.rel = 'noopener';
+    const player = document.createElement('audio');
+    player.controls = true;
+    player.preload = 'none';
+    player.src = u;
+    player.style.cssText = 'width:100%;max-width:520px;margin-top:4px;display:block';
+    wrap.appendChild(a);
+    wrap.appendChild(player);
+    el.appendChild(wrap);
+  });
+  if (urls.length) el.scrollTop = el.scrollHeight;
+}
+async function runCheckin(btn){
+  if (btn) btn.disabled = true;
+  const box = $('checkinSites');
+  if (box) box.innerHTML = '<span class="pill">正在逐站签到（约 30 秒）…</span>';
+  try {
+    const r = await api('/admin/checkin/run', {method: 'POST'});
+    renderCheckin(r);
+  } catch (e) {
+    if (box) box.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  }
+  if (btn) setTimeout(() => { btn.disabled = false; }, 400);
+}
+function renderCheckin(r){
+  const box = $('checkinSites');
+  const meta = $('checkinMeta');
+  if (!box) return;
+  const results = r.results || {};
+  const keys = Object.keys(results);
+  if (!keys.length){
+    box.innerHTML = '<span class="empty">没找到任何站点标签——桌面壳开了吗？</span>';
+    return;
+  }
+  box.innerHTML = keys.map(k => {
+    const msg = String(results[k] || '');
+    const ok = /clicked|already/.test(msg);
+    const none = /无入口|no-/.test(msg);
+    return '<div style="margin:4px 0">' + pill(ok, ok ? '✅' : (none ? '—' : '⚠️')) +
+      ' <b>' + esc(k) + '</b> <span class="hint">' + esc(msg) + '</span></div>';
+  }).join('');
+  if (meta) meta.textContent = '签到日期：' + (r.date || '—') + (r.skipped ? '（当天已签过，本次跳过）' : '');
+}
+function previewText(s, n){
+  s = String(s || '').replace(/\s+/g, ' ').trim();
+  if (s.length <= n) return s;
+  return s.slice(0, n) + '…';
+}
+async function runTest(id, btn){
+  const t = TESTS.find(x => x.id === id);
+  if (!t) return;
+  if (!KEY){
+    testOut('先在右上角保存 API Key');
+    return;
+  }
+  btn.disabled = true;
+  testOut(t.label + ' 开始…');
+  const t0 = Date.now();
+  try {
+    let data;
+    if (t.kind === 'models'){
+      data = await api('/v1/models');
+      const ids = (data.data || []).map(m => m.id);
+      testOut(t.label + ' 成功 ' + ((Date.now()-t0)/1000).toFixed(1) + 's：' + ids.join('、'));
+    } else if (t.kind === 'image'){
+      data = await api('/v1/images/generations', {method:'POST', body: JSON.stringify({
+        model: 'longcat-image', prompt: t.prompt, aspect_ratio: t.size, style: t.style
+      })});
+      const n = (data.data || []).length;
+      testOut(t.label + ' 成功 ' + ((Date.now()-t0)/1000).toFixed(1) + 's，图片 ' + n);
+    } else if (t.kind === 'video'){
+      data = await api('/v1/videos', {method:'POST', body: JSON.stringify({
+        model: 'longcat-video', prompt: t.prompt, aspect_ratio: t.size, video_mode: t.mode
+      })});
+      const n = (data.data || []).length;
+      testOut(t.label + ' 成功 ' + ((Date.now()-t0)/1000).toFixed(1) + 's，视频 ' + n);
+    } else {
+      data = await api('/v1/chat/completions', {method:'POST', body: JSON.stringify({
+        model: t.model, messages: [{role:'user', content: t.prompt}]
+      })});
+      const text = (((data.choices || [])[0] || {}).message || {}).content || '';
+      testOut(t.label + ' 成功 ' + ((Date.now()-t0)/1000).toFixed(1) + 's：' + previewText(text, 80));
+      appendAudioLinks(text);
+    }
+  } catch (e) {
+    testOut(t.label + ' 失败：' + e.message);
+  }
+  btn.disabled = false;
+}
+async function refresh(){
+  $('addErr').textContent = '';
+  await loadConnect();
+  await loadProxy();
+  if (!KEY){
+    setAuth(false);
+    $('svc').innerHTML = '<span class="empty">未登录。</span>';
+    $('models').textContent = '填入 API Key 后显示。';
+    $('accounts').textContent = '填入 API Key 后显示。';
+    renderLogin(LOGIN_FALLBACK);
+    return;
+  }
+  try {
+    const [health, ready, models, status, apikeys, capture] = await Promise.all([
+      fetch('/healthz').then(r => r.json()),
+      fetch('/readyz').then(r => r.json()),
+      api('/v1/models'),
+      api('/admin/status'),
+      api('/admin/apikeys'),
+      api('/admin/capture/status'),
+    ]);
+    $('svc').innerHTML =
+      pill(health.ok, health.ok ? '进程在跑' : '进程异常') + ' ' +
+      '<span class="pill">账号 ' + esc(ready.accounts) + '</span> ' +
+      '<span class="pill">有 token ' + esc(ready.usable == null ? '—' : ready.usable) + '</span> ' +
+      (ready.chat ? pill(true, '对话已接通') : '<span class="pill off">对话未接通</span>');
+    MODELS_DATA = models.data || [];
+    renderModels();
+    renderAccounts(status.accounts || []);
+    renderApiKeys(apikeys.rows || []);
+    renderCapture(capture);
+    await refreshLogin();
+  } catch (e) {
+    $('svc').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  }
+}
+async function manualRefresh(btn){
+  btn.disabled = true;
+  try {
+    await refresh();
+  } finally {
+    setTimeout(() => { btn.disabled = false; }, 300);
+  }
+}
+const LOGIN_FALLBACK = [
+  {id:'deepseek', label:'DeepSeek', url:'https://chat.deepseek.com/sign_in'},
+  {id:'chatgpt', label:'ChatGPT', url:'https://chatgpt.com/auth/login'},
+  {id:'longcat', label:'LongCat', url:'https://passport.meituan.com/useraccount/login?service=3909c890&pageTitle=LongCat+AI&risk_partner=953&risk_app=216&risk_platform=1&continue=https%3A%2F%2Fpassport.meituan.com%2Fuser%2Fapi%2Fv1%2Flogin%2FsetToken%3Fcontinue%3Dhttps%253A%252F%252Flongcat.chat%252Fapi%252Fv1%252Fuser-login%253Fcontinue%253Dhttps%25253A%25252F%25252Flongcat.chat%25252F'},
+  {id:'zhipu', label:'智谱清言', url:'https://chatglm.cn/'},
+  {id:'doubao', label:'豆包', url:'https://www.doubao.com/chat/'},
+  {id:'gemini', label:'Gemini', url:'https://gemini.google.com/app'},
+  {id:'jimeng', label:'即梦', url:'https://jimeng.jianying.com/ai-tool/home'},
+  {id:'sunoapiorg', label:'SunoAPI.org', url:'https://sunoapi.org/'},
+  {id:'reddit', label:'Reddit', url:'https://www.reddit.com/'},
+  {id:'openmusic', label:'OpenMusic', url:'https://www.openmusic.ai/login'},
+  {id:'mureka', label:'Mureka', url:'https://www.mureka.cn/'},
+];
+function loginState(site){
+  if (site.state === 'saved') {
+    return pill(true, '已获取凭证') + ' <span class="hint">cookie ' + esc(site.cookie_count || 0) + (site.has_token ? '，有 token' : '') + '</span>';
+  }
+  if (site.window_open || site.state === 'waiting') return '<span class="pill">请在弹出的窗口里登录</span>';
+  return '<span class="pill">尚未打开</span>';
+}
+function renderLogin(sites){
+  const list = sites && sites.length ? sites : LOGIN_FALLBACK;
+  $('loginSites').innerHTML = list.map(site =>
+    '<div class="site"><b>' + esc(site.label) + '</b>' +
+    '<div class="url">' + esc(site.id === 'longcat' ? '美团通行证登录，完成后回到 longcat.chat' : site.url) + '</div>' +
+    '<div style="margin:8px 0">' + loginState(site) + '</div>' +
+    (site.error ? '<div class="err">' + esc(site.error) + '</div>' : '') +
+    '<button type="button" data-site="' + esc(site.id) + '">打开登录窗口</button>' +
+    (site.id === 'openmusic' ? ' <button type="button" class="ghost" data-reddit="1">Reddit 文案</button>' : '') +
+    '</div>'
+  ).join('');
+  $('loginSites').querySelectorAll('button[data-site]').forEach(btn => {
+    btn.onclick = () => openLogin(btn.getAttribute('data-site'));
+  });
+  $('loginSites').querySelectorAll('button[data-reddit]').forEach(btn => {
+    btn.onclick = () => {
+      const p = $('redditPanel');
+      p.style.display = (p.style.display === 'none' || !p.style.display) ? '' : 'none';
+    };
+  });
+}
+async function refreshLogin(){
+  if (!KEY){
+    renderLogin(LOGIN_FALLBACK);
+    return;
+  }
+  try {
+    const data = await api('/admin/login/status');
+    renderLogin(data.sites || []);
+    $('loginErr').textContent = '';
+  } catch (e) {
+    $('loginErr').textContent = e.message;
+  }
+}
+async function loadOmSongs(btn){
+  const box = $('omSongs'), err = $('omErr');
+  err.textContent = '';
+  if (btn) btn.disabled = true;
+  box.innerHTML = '<span class="pill">读取中…</span>';
+  try {
+    const r = await api('/admin/openmusic/songs');
+    renderOmSongs(r.songs || []);
+  } catch (e) {
+    err.textContent = e.message;
+    box.innerHTML = '<span class="empty">读取失败。</span>';
+  }
+  if (btn) btn.disabled = false;
+}
+function renderOmSongs(songs){
+  const box = $('omSongs');
+  if (!songs.length){ box.innerHTML = '<span class="empty">账号里还没有生成的歌。</span>'; return; }
+  box.innerHTML = songs.map(s => {
+    const url = s.audioUrl || '';
+    const status = s.status || '';
+    return '<div style="margin:8px 0;padding:8px 0;border-top:1px solid #1c2740">' +
+      '<div><b>' + esc(s.title) + '</b> <span class="hint">' + esc(s.id) + (status ? ' · ' + esc(status) : '') + '</span></div>' +
+      (url
+        ? '<audio controls preload="none" src="' + esc(url) + '" style="width:100%;max-width:440px;margin:4px 0;display:block"></audio>' +
+          '<a href="' + esc(url) + '" target="_blank" rel="noopener">⬇ 打开直链</a> '
+        : '<span class="hint">还没有音频</span> ') +
+      '<button type="button" class="ghost" data-om="' + esc(s.id) + '" data-title="' + esc(s.title) + '">存到本地</button>' +
+      '</div>';
+  }).join('');
+  box.querySelectorAll('button[data-om]').forEach(b => {
+    b.onclick = () => omDownload(b.getAttribute('data-om'), b.getAttribute('data-title'), b);
+  });
+}
+async function omDownload(id, title, btn){
+  const err = $('omErr');
+  err.textContent = '';
+  if (btn){ btn.disabled = true; btn.textContent = '下载中…'; }
+  try {
+    const r = await api('/admin/openmusic/download', {method:'POST', body: JSON.stringify({id: String(id)})});
+    err.innerHTML = '<span class="pill">已存到：' + esc(r.path) + '</span>';
+  } catch (e) {
+    err.textContent = e.message;
+  }
+  if (btn){ btn.disabled = false; btn.textContent = '存到本地'; }
+}
+async function omDownloadAll(){
+  const btns = [...document.querySelectorAll('#omSongs button[data-om]')];
+  if (!btns.length) return;
+  const err = $('omErr');
+  err.textContent = '正在逐首保存（' + btns.length + ' 首）…';
+  let ok = 0, last = '';
+  for (const b of btns) {
+    try {
+      const r = await api('/admin/openmusic/download', {method:'POST', body: JSON.stringify({id: b.getAttribute('data-om')})});
+      ok++; last = r.path || '';
+    } catch (e) { /* 单首失败不影响其它 */ }
+  }
+  err.innerHTML = '<span class="pill">已保存 ' + ok + '/' + btns.length + ' 首' + (last ? '：' + esc(last) : '') + '</span>';
+}
+async function openLogin(id){
+  $('loginErr').textContent = '';
+  if (!KEY){
+    $('loginErr').textContent = '先在右上角保存管理密钥，再打开登录窗口。';
+    return;
+  }
+  try {
+    await api('/admin/login/' + id + '/open', {method:'POST'});
+    await refreshLogin();
+  } catch (e) {
+    $('loginErr').textContent = e.message;
+  }
+}
+async function fetchPromo(){
+  const el = $('redditErr');
+  el.textContent = '正在从 OpenMusic 礼包弹窗抓推广链接…';
+  try {
+    const r = await api('/admin/reddit/promo');
+    if (r.ok && r.url){
+      $('promoUrl').value = r.url;
+      el.textContent = '';
+    } else {
+      el.textContent = r.message || '没抓到链接';
+    }
+  } catch (e) {
+    el.textContent = e.message;
+  }
+}
+async function genReddit(btn){
+  btn.disabled = true;
+  const el = $('redditErr');
+  const link = $('promoUrl').value.trim();
+  el.textContent = '';
+  if (!/^https?:\/\//.test(link)){
+    el.textContent = '先填专属推广链接（点「抓链接」或手动粘贴）';
+    btn.disabled = false;
+    return;
+  }
+  $('redditBox').value = '生成中…（走 deepseek-chat，约 10-30 秒）';
+  const prompt = 'Write a Reddit post sharing an AI music generator the user found.\n' +
+    'Rules: sound like a real user, friendly and specific, no marketing buzzwords; ' +
+    'TITLE max 80 characters, no clickbait; BODY 120-200 words; ' +
+    'mention it is called OpenMusic (free AI music generator, no watermark), describe the kind of songs ' +
+    'they made with it and ask for feedback; include this exact referral link ONCE in the body and ' +
+    'honestly note it is a referral link: ' + link + '\n' +
+    'Output exactly in this format and nothing else:\nTITLE: ...\n\nBODY: ...';
+  try {
+    const data = await api('/v1/chat/completions', {method:'POST', body: JSON.stringify({
+      model: 'deepseek-chat', messages: [{role:'user', content: prompt}]
+    })});
+    const text = (((data.choices || [])[0] || {}).message || {}).content || '';
+    $('redditBox').value = text.trim() || '生成结果为空，重试一次。';
+  } catch (e) {
+    $('redditBox').value = '';
+    el.textContent = '生成失败：' + e.message;
+  }
+  btn.disabled = false;
+}
+function rel(ts){
+  if (!ts) return '—';
+  const s = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+  if (s < 60) return s + ' 秒前';
+  if (s < 3600) return Math.floor(s / 60) + ' 分钟前';
+  if (s < 86400) return Math.floor(s / 3600) + ' 小时前';
+  return Math.floor(s / 86400) + ' 天前';
+}
+let MODELS_DATA = [];
+let MODEL_HEALTH = {};
+function channelOf(id){
+  if (id.startsWith('deepseek')) return 'deepseek';
+  if (id.startsWith('chatgpt')) return 'chatgpt';
+  if (id.startsWith('longcat')) return 'longcat';
+  if (id.startsWith('doubao')) return 'doubao';
+  if (id.startsWith('gemini')) return 'gemini';
+  if (id.startsWith('jimeng')) return 'jimeng';
+  if (id.startsWith('zhipu-chat') || id.startsWith('zhipu-image')) return 'zhipu';
+  if (id.startsWith('openmusic/')) return 'openmusic';
+  if (id.startsWith('openmusic')) return 'openmusic-web';
+  if (id.startsWith('sunoapi/')) return 'sunoapiorg';
+  if (id.startsWith('sunoapi')) return 'sunoapi';
+  if (id.startsWith('mureka')) return 'mureka-web';
+  const i = id.indexOf('/');
+  return i > 0 ? id.slice(0, i) : id;
+}
+function stateCell(id){
+  const h = MODEL_HEALTH[channelOf(id)];
+  if (!h) return '<span class="pill">未检测</span>';
+  return h.ok ? pill(true, h.state) : pill(false, h.state);
+}
+function renderModels(){
+  const rows = MODELS_DATA.map(m =>
+    '<tr><td><code class="mcopy" data-id="' + esc(m.id) + '" onclick="copyModel(this)" title="点击复制模型名">' + esc(m.id) + '</code></td>' +
+    '<td>' + esc(m.owned_by || '') + '</td>' +
+    '<td>' + esc(m.description || '') + '</td>' +
+    '<td>' + stateCell(m.id) + '</td></tr>'
+  ).join('');
+  $('models').innerHTML = rows
+    ? '<table><thead><tr><th>model</th><th>来源</th><th>说明</th><th>状态</th></tr></thead><tbody>' + rows + '</tbody></table>'
+    : '<span class="empty">没有模型。</span>';
+}
+function copyModel(el){
+  const id = el.dataset.id || el.textContent;
+  const old = el.textContent;
+  copyText(id).then(ok => {
+    if (!ok) { el.textContent = '请按 Ctrl+C'; return; }
+    el.textContent = '已复制 ✓';
+    setTimeout(() => { el.textContent = old; }, 900);
+  });
+}
+async function openHelpPage(){
+  try {
+    await api('/admin/openurl', {method: 'POST', body: JSON.stringify({url: location.origin + '/help'})});
+  } catch (e) {}
+}
+function applySection(){
+  const sel = document.getElementById('sectionSelect');
+  if (!sel) return;
+  const v = sel.value;
+  const show = (id) => { const el = document.getElementById(id); if (el) el.style.display = ''; };
+  const hide = (id) => { const el = document.getElementById(id); if (el) el.style.display = 'none'; };
+  hide('webLoginCard'); hide('apiKeyCard'); hide('programCard'); hide('modelsCard'); hide('testsCard'); hide('checkinCard');
+  if (v === 'webLogin') show('webLoginCard');
+  else if (v === 'apiKey') show('apiKeyCard');
+  else if (v === 'program') show('programCard');
+  else if (v === 'models') show('modelsCard');
+  else if (v === 'tests') show('testsCard');
+  else if (v === 'checkin') show('checkinCard');
+  try { localStorage.setItem('deepseek2api_section', v); } catch (e) {}
+}
+async function gmailFill(btn){
+  if (btn) btn.disabled = true;
+  const el = $('gmailErr');
+  if (el) el.textContent = '正在读 Gmail 并填入...';
+  try {
+    const r = await api('/admin/verifycode/fill', {method: 'POST', body: JSON.stringify({target: 'github.com', sender: 'noreply@github.com'})});
+    if (el) el.textContent = (r.ok ? '✅ ' : '⚠️ ') + (r.message || '');
+  } catch (e) {
+    if (el) el.textContent = e.message;
+  }
+  if (btn) setTimeout(() => { btn.disabled = false; }, 500);
+}
+async function checkModels(btn){
+  if (btn) btn.disabled = true;
+  try {
+    MODEL_HEALTH = await api('/admin/models/health');
+    renderModels();
+  } catch (e) {}
+  if (btn) setTimeout(() => { btn.disabled = false; }, 400);
+}
+function renderApiKeys(rows){
+  $('apiKeyRows').innerHTML = rows.map(r =>
+    '<div class="copyrow"><input id="ak-' + esc(r.id) + '" type="password" spellcheck="false" autocomplete="off" placeholder="' +
+    (r.configured ? '已配置 ' + esc(r.masked) + '，留空不改，填 - 清除' : '未配置，粘贴 key') + '">' +
+    '<button type="button" onclick="openKey(\'' + esc(r.id) + '\')">申请</button></div>' +
+    '<div class="hint" style="margin:0 0 8px">' + esc(r.label) + '：' + esc(r.note) + '，点「申请」在右侧 Key 标签打开。</div>'
+  ).join('');
+}
+function renderCapture(c){
+  const el = document.getElementById('captureStatus');
+  if (!el) return;
+  if (c && c.state === '已自动捕获，模型立即可用') {
+    el.textContent = '✅ 已自动捕获 ' + (c.label || c.provider) + ' 的 key（尾号 ' + (c.tail || '') + '），模型已可用';
+  } else if (c && c.until && Date.now() / 1000 < c.until) {
+    const left = Math.max(1, Math.ceil((c.until * 1000 - Date.now()) / 60000));
+    el.textContent = '🎧 自动捕获监听中：在右侧 ' + (c.label || c.provider) + ' 页面创建 key 后自动填入（剩余 ' + left + ' 分钟）';
+  } else {
+    el.textContent = '';
+  }
+}
+async function openKey(id){
+  try {
+    await api('/admin/openkey/' + id, {method: 'POST'});
+  } catch (e) {}
+}
+async function saveApiKeys(){
+  $('apiKeyErr').textContent = '';
+  const keys = {};
+  document.querySelectorAll('#apiKeyRows input').forEach(inp => {
+    const v = inp.value.trim();
+    if (v) keys[inp.id.slice(3)] = v;
+  });
+  if (!Object.keys(keys).length){
+    $('apiKeyErr').textContent = '没有改动。留空不修改，填 - 清除。';
+    return;
+  }
+  try {
+    const r = await api('/admin/apikeys', {method:'PUT', body: JSON.stringify({keys})});
+    $('apiKeyErr').textContent = '已保存，已配置：' + (r.configured || []).join('、');
+    await refresh();
+  } catch (e) {
+    $('apiKeyErr').textContent = e.message;
+  }
+}
+function renderAccounts(accounts){
+  if (!accounts.length){
+    $('accounts').innerHTML = '<div class="empty">账号池是空的。</div>';
+    return;
+  }
+  const rows = accounts.map(a => '<tr><td>' + esc(a.label) + '<div class="hint">' + esc(a.id) + '</div></td>' +
+    '<td>' + pill(a.enabled !== false, a.enabled === false ? '停用' : '启用') + '</td>' +
+    '<td>' + pill(a.essential_ok, a.essential_ok ? '有凭据' : '无凭据') + '</td>' +
+    '<td>' + esc(a.cookie_count || 0) + '</td>' +
+    '<td>' + esc(a.use_count || 0) + ' 次</td>' +
+    '<td>' + esc(rel(a.last_used)) + '</td>' +
+    '<td><button class="bad" type="button" data-id="' + esc(a.id) + '">删除</button></td></tr>').join('');
+  $('accounts').innerHTML = '<table><thead><tr><th>账号</th><th>状态</th><th>凭据</th><th>cookie</th><th>使用</th><th>最近使用</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
+  $('accounts').querySelectorAll('button[data-id]').forEach(btn => {
+    btn.onclick = () => removeAccount(btn.getAttribute('data-id'));
+  });
+}
+async function addAccount(ev){
+  ev.preventDefault();
+  $('addErr').textContent = '';
+  let cookies = {};
+  const raw = $('cookies').value.trim();
+  if (raw){
+    try { cookies = JSON.parse(raw); }
+    catch (e) { $('addErr').textContent = 'cookies 不是合法 JSON'; return false; }
+    if (!cookies || typeof cookies !== 'object' || Array.isArray(cookies)){
+      $('addErr').textContent = 'cookies 需要是 JSON 对象';
+      return false;
+    }
+  }
+  try {
+    await api('/admin/accounts', {method:'POST', body: JSON.stringify({
+      label: $('label').value.trim(),
+      token: $('token').value.trim(),
+      cookies: cookies,
+    })});
+    $('label').value = '';
+    $('token').value = '';
+    $('cookies').value = '';
+    await refresh();
+  } catch (e) {
+    $('addErr').textContent = e.message;
+  }
+  return false;
+}
+async function removeAccount(id){
+  if (!confirm('删除这个账号？')) return;
+  try {
+    await api('/admin/accounts/' + id, {method:'DELETE'});
+    await refresh();
+  } catch (e) {
+    $('addErr').textContent = e.message;
+  }
+}
+renderTests();
+(function(){
+  const sel = document.getElementById('sectionSelect');
+  if (!sel) return;
+  let saved = '';
+  try { saved = localStorage.getItem('deepseek2api_section') || ''; } catch (e) {}
+  sel.value = saved;
+  sel.addEventListener('change', applySection);
+  applySection();
+})();
+refresh();
+setInterval(refreshLogin, 4000);
+setInterval(refresh, 6000);
+</script>
+</body>
+</html>

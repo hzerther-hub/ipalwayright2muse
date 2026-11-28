@@ -166,6 +166,19 @@ if __name__ == "__main__":
 
 SERVICES = [
     {
+        "slug": "longcat2api", "cls": "Longcat2api", "label": "LongCat",
+        "site": "https://longcat.chat/", "pattern": "chat|completion|conversation",
+        "env": "LONGCAT2API_KEY", "port": 18620,
+        "known": "网页有图片生成和视频生成（参考图、画幅、每日体验次数），登录凭证放到 deepseek2api",
+    },
+    {
+        "slug": "chatgpt2api", "cls": "Chatgpt2api", "label": "ChatGPT",
+        "site": "https://chatgpt.com/zh-CN/", "pattern": "conversation|backend-api",
+        "env": "CHATGPT2API_KEY", "port": 18619,
+        "known": "页面直取常被 Cloudflare 挡住，必须真浏览器会话。"
+                 "订阅与额度：https://chatgpt.com/zh-CN/#pricing",
+    },
+    {
         "slug": "mistral2api", "cls": "Mistral2api", "label": "Mistral Le Chat",
         "site": "https://chat.mistral.ai/chat", "pattern": "chat",
         "env": "MISTRAL2API_KEY", "port": 18613,
