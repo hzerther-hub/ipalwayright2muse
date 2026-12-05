@@ -18,9 +18,11 @@ CODE_RE = re.compile(r"\b(\d{6})\b")
 def _attach(prefix, timeout=8):
     import os
     import sys
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    sys.path.insert(0, repo)
-    sys.path.insert(0, os.path.join(repo, "lib"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    repo = os.path.dirname(os.path.dirname(here))  # 仓库根：services/deepseek2api → 上一级
+    for path in (os.path.join(here, "lib"), os.path.join(repo, "lib"), repo):
+        if path not in sys.path:
+            sys.path.insert(0, path)
     from cdp import CDP, http_json  # noqa: E402
     try:
         tabs = http_json("http://127.0.0.1:9342/json/list", timeout=4)
@@ -66,6 +68,7 @@ def read_code(sender="noreply@github.com"):
             continue
         is_mail_tab = "mail.google.com" in prefix
         used_gemini = "gemini.google.com" in prefix
+        code = ""
         try:
             code = _read_code_from_gmail(reader, sender)
             if code:

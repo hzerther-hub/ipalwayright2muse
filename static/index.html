@@ -148,9 +148,52 @@ label.sw{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-
 .spin{display:inline-block;width:13px;height:13px;border:2px solid var(--line2);
   border-top-color:var(--accent);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px}
 @keyframes sp{to{transform:rotate(360deg)}}
+
+/* ---------- 访问闸门锁屏 ---------- */
+.lock{
+  position:fixed;inset:0;z-index:99;display:none;
+  align-items:center;justify-content:center;padding:24px;
+  background:radial-gradient(1200px 600px at 50% -10%,#141d31 0%,var(--bg) 62%);
+}
+.lock.on{display:flex}
+.lock-card{
+  width:100%;max-width:400px;padding:30px 28px;border-radius:16px;
+  background:linear-gradient(180deg,var(--panel) 0%,var(--panel2) 100%);
+  border:1px solid var(--line2);box-shadow:0 24px 70px rgba(0,0,0,.55);
+}
+.lock-card h2{margin:0 0 6px;font-size:19px}
+.lock-card p.sub{margin:0 0 20px}
+.lock-row{display:flex;gap:10px;margin-top:14px}
+.lock-row input{flex:1}
+.lock-msg{min-height:20px;margin-top:12px;font-size:12.5px}
+.lock-msg.bad{color:#f07f7f}
+.lock-msg.ok{color:#8fe0ae}
+.lock-msg.mut{color:var(--muted)}
+.lock-foot{
+  margin-top:18px;padding-top:14px;border-top:1px solid var(--line);
+  font-size:11.5px;color:var(--muted);line-height:1.7;
+}
+.lock-foot code{font-family:var(--mono);color:#9fb3d9}
 </style>
 </head>
 <body>
+<!-- 访问闸门：没输对验证码之前，这一层挡住整个面板 -->
+<div class="lock" id="lockScreen">
+  <div class="lock-card">
+    <h2>需要访问验证码</h2>
+    <p class="sub">这个面板能读凭据、启停服务、替你登录 muse.ai，所以要先验证。</p>
+    <input type="password" id="lockCode" placeholder="输入访问验证码"
+           autocomplete="off" spellcheck="false">
+    <div class="lock-row">
+      <button class="btn primary" id="lockSubmit">解锁</button>
+    </div>
+    <div class="lock-msg mut" id="lockMsg">验证码在 panel.env 或 data/access_code.txt 里。</div>
+    <div class="lock-foot">
+      不知道验证码？在本机跑 <code>python access.py --show</code>。<br>
+      连续输错会触发冷却，别硬试。
+    </div>
+  </div>
+</div>
 <div class="app">
   <aside class="sidebar">
     <div class="brand">
@@ -174,6 +217,7 @@ label.sw{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-
       面板 <code>127.0.0.1:18611</code><br>
       <span id="freshStamp" style="color:var(--muted);font-size:11px">更新于 —</span><br>
       <button class="btn" id="refreshNow" style="margin-top:8px;width:100%">刷新当前页</button>
+      <button class="btn" id="lockNow" style="margin-top:6px;width:100%">锁定面板</button>
     </div>
   </aside>
 
@@ -463,6 +507,7 @@ async function loadGuaranteeSnapshot() {
 function startAutoRefresh() {
   if (autoTimer) clearInterval(autoTimer);
   autoTimer = setInterval(() => {
+    if (LOCKED) return;                       // 锁着就别去打扰服务端
     if (document.hidden) return;              // 标签页不可见时不打扰外部服务
     const active = document.querySelector('#nav button.active');
     const view = active ? active.dataset.view : 'exit';
@@ -498,9 +543,83 @@ async function api(path, opts) {
   const text = await res.text();
   let data;
   try { data = JSON.parse(text); } catch (e) { throw new Error('响应不是 JSON: ' + text.slice(0, 160)); }
+  // 闸门：任何被拒的请求都带 locked:true —— 直接把锁屏拉回来，
+  // 别让后台轮询在锁着的时候一直刷错误。
+  if (data && data.locked) {
+    showLock(data.error || '需要访问验证码', data.cooldown_seconds || 0);
+    throw new Error(data.error || '需要访问验证码');
+  }
   if (!res.ok) throw new Error(data.error || data.message || ('HTTP ' + res.status));
   return data;
 }
+
+/* ---------- 访问闸门 ---------- */
+let LOCKED = false;
+
+function showLock(message, cooldown) {
+  LOCKED = true;
+  document.getElementById('lockScreen').classList.add('on');
+  const msg = document.getElementById('lockMsg');
+  const input = document.getElementById('lockCode');
+  if (cooldown > 0) {
+    msg.className = 'lock-msg bad';
+    msg.textContent = '错误次数过多，请 ' + cooldown + ' 秒后再试。';
+    input.disabled = true;
+  } else {
+    msg.className = 'lock-msg bad';
+    msg.textContent = message || '验证码不对。';
+    input.disabled = false;
+  }
+  if (document.activeElement !== input) input.focus();
+}
+
+function hideLock() {
+  LOCKED = false;
+  document.getElementById('lockScreen').classList.remove('on');
+  document.getElementById('lockCode').value = '';
+  document.getElementById('lockMsg').className = 'lock-msg mut';
+  document.getElementById('lockMsg').textContent = '验证码在 panel.env 或 data/access_code.txt 里。';
+  bootPanel();
+}
+
+async function submitLock() {
+  const input = document.getElementById('lockCode');
+  const msg = document.getElementById('lockMsg');
+  const btn = document.getElementById('lockSubmit');
+  const code = input.value.trim();
+  if (!code) {
+    msg.className = 'lock-msg bad';
+    msg.textContent = '先输验证码。';
+    input.focus();
+    return;
+  }
+  btn.disabled = true;
+  msg.className = 'lock-msg mut';
+  msg.textContent = '正在验证…';
+  try {
+    const res = await fetch('/api/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: code }),
+    });
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      hideLock();
+      return;
+    }
+    const left = data.attempts_left != null ? '（还能试 ' + data.attempts_left + ' 次）' : '';
+    showLock((data.error || '验证码不对') + left, data.cooldown_seconds || 0);
+  } catch (e) {
+    msg.className = 'lock-msg bad';
+    msg.textContent = '验证失败：' + e.message;
+  }
+  btn.disabled = false;
+}
+
+document.getElementById('lockSubmit').addEventListener('click', submitLock);
+document.getElementById('lockCode').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') submitLock();
+});
 
 /* ---------- navigation ---------- */
 document.querySelectorAll('#nav button').forEach(btn => {
@@ -1473,12 +1592,36 @@ function bindSvcButtons() {
 
 /* ---------- boot ---------- */
 $('#regions').textContent = 'US / CA / JP / SG / MX / AU';
-loadUpstreams()
-  .then(() => loadExit())
-  .then(() => markFresh('exit'))
-  .catch(() => {});
+
+function bootPanel() {
+  loadUpstreams()
+    .then(() => loadExit())
+    .then(() => markFresh('exit'))
+    .catch(() => {});
+}
+
+// 先问闸门：锁着就只显示锁屏，别急着拉数据（拉了也是 401）。
+(async function boot() {
+  try {
+    const s = await (await fetch('/api/session')).json();
+    if (s.required && !s.unlocked) {
+      showLock('请输入访问验证码。', s.cooldown_seconds || 0);
+      return;
+    }
+  } catch (e) {
+    // /api/session 都不通，多半是面板还没起来——让下面正常跑，报错更直观
+  }
+  bootPanel();
+})();
+
 startAutoRefresh();
 $('#refreshNow').addEventListener('click', () => refreshCurrentView());
+$('#lockNow').addEventListener('click', async () => {
+  try {
+    await fetch('/api/lock', { method: 'POST' });
+  } catch (e) { /* 锁不上就锁不上，下面照样把屏拉回来 */ }
+  showLock('已锁定，请重新输入验证码。', 0);
+});
 </script>
 </body>
 </html>

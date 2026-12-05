@@ -22,6 +22,7 @@ import proxy_switch
 KEYS_FILE = os.path.join(media.WORKSPACE_DATA, "api-keys.json")
 
 # 各家 key 的形态：用于从 Key 标签页面自动捕获（用户创建后软件自己抓取）
+# 形态要紧：太松会把页面里的随便一串字符当成 key 抓回去。
 KEY_PATTERNS = {
     "openrouter": r"sk-or-v1-[0-9a-zA-Z-]{25,}",
     "groq": r"gsk_[0-9a-zA-Z]{20,}",
@@ -29,10 +30,10 @@ KEY_PATTERNS = {
     "zhipu": r"[0-9a-fA-F]{32}\.[A-Za-z0-9]{16,}",
     "siliconflow": r"sk-[a-z0-9]{40,}",
     "gmail": r"[a-z]{4}(?: [a-z]{4}){3}",
-    # openmusic key 形态官网没写死，先放宽，实测后收紧
-    "openmusic": r"(?:om[_-]?|openmusic[_-]?|sk-)[0-9a-zA-Z_-]{24,}",
-    # sunoapi.org key 形态未实测（dashboard 页建 key），先放宽
-    "sunoapiorg": r"(?:sk-)?[0-9a-zA-Z]{32,}",
+    # openmusic key 形态官网没写死：认前缀（om- / openmusic_ / sk-），别认裸长串
+    "openmusic": r"(?:om[-_][0-9a-zA-Z]{24,}|openmusic[-_][0-9a-zA-Z]{24,}|sk-[0-9a-zA-Z]{32,})",
+    # sunoapi.org 的 key 带 sk- 前缀，必须带前缀才认
+    "sunoapiorg": r"sk-[0-9a-zA-Z]{32,}",
 }
 
 PROVIDERS = {
@@ -217,9 +218,11 @@ def _dig_key_on_keytab(pattern):
     """在 Key 标签页里挖匹配形态的 key：文本节点 + React fiber + 输入框。"""
     import os
     import sys
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    sys.path.insert(0, repo)
-    sys.path.insert(0, os.path.join(repo, "lib"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    repo = os.path.dirname(os.path.dirname(here))  # 仓库根：services/deepseek2api → 上一级
+    for path in (os.path.join(here, "lib"), os.path.join(repo, "lib"), repo):
+        if path not in sys.path:
+            sys.path.insert(0, path)
     from cdp import CDP, http_json  # noqa: E402
     try:
         tabs = http_json("http://127.0.0.1:9342/json/list", timeout=4)
@@ -227,6 +230,7 @@ def _dig_key_on_keytab(pattern):
         return ""
     known = ("chat.deepseek.com", "chatgpt.com", "longcat.chat", "chatglm.cn",
              "doubao.com", "gemini.google.com", "mail.google.com", "jianying.com",
+             "github.com", "sunoapi.org", "openmusic.ai", "groq.com", "bigmodel.cn",
              "127.0.0.1", "localhost")
     picked = None
     for t in tabs:
@@ -357,16 +361,18 @@ def _ping_provider(pid, cfg, key):
         return False, "超时（代理/网络）"
     except requests.RequestException:
         return False, "连不上（检查代理）"
-    if resp.status_code == 200:
-        return True, "可用"
-    resp.close()
-    if resp.status_code in (401, 403):
-        return False, "key 无效"
-    if resp.status_code == 429:
-        return False, "限流/超额"
-    if resp.status_code == 404:
-        return False, "模型 ID 过时"
-    return False, "HTTP %s" % resp.status_code
+    try:
+        if resp.status_code == 200:
+            return True, "可用"
+        if resp.status_code in (401, 403):
+            return False, "key 无效"
+        if resp.status_code == 429:
+            return False, "限流/超额"
+        if resp.status_code == 404:
+            return False, "模型 ID 过时"
+        return False, "HTTP %s" % resp.status_code
+    finally:
+        resp.close()
 
 
 def health():
@@ -419,6 +425,30 @@ def _session(cfg):
     return http
 
 
+# 上游报错只回一句短消息：原始 body 里可能有内部地址、令牌，别整个透给客户端。
+_SAFE_FIELDS = ("biz_msg", "msg", "message", "detail", "error", "errorMessage")
+_URL_RE = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://\S+")
+
+
+def _safe_field(data, limit=120, default=""):
+    """从上游返回的 dict 里挑一个短消息字段出来（链接一律抹掉）。"""
+    if isinstance(data, dict):
+        for key in _SAFE_FIELDS:
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return _URL_RE.sub("[地址已隐去]", value.strip())[:limit]
+    return default
+
+
+def _safe_detail(resp, limit=120):
+    """上游错误响应里的安全短消息（取不到就给通用说法）。"""
+    try:
+        data = resp.json()
+    except ValueError:
+        data = None
+    return _safe_field(data, limit) or "上游没有给出错误说明"
+
+
 def _ping_music_provider(pid, cfg, key):
     """音乐型 API（openmusic）：用免费的任务状态查询验 key，不花钱。"""
     if cfg.get("health_path"):
@@ -437,7 +467,7 @@ def _ping_music_provider(pid, cfg, key):
     except ValueError:
         data = {}
     resp.close()
-    message = str(data.get("message") or resp.text[:120])
+    message = _safe_field(data, 60) or ("HTTP %s" % resp.status_code)
     if resp.status_code in (401, 403) or data.get("code") in (401, 403):
         return False, "key 无效"
     if resp.status_code >= 500:
@@ -523,7 +553,7 @@ def music_generate(provider, payload, timeout=600):
     except requests.RequestException:
         raise ProviderError(502, "连不上 %s，检查代理设置" % cfg["label"])
     if resp.status_code >= 400:
-        detail = (resp.text or "").strip()[:200]
+        detail = _safe_detail(resp)
         resp.close()
         if resp.status_code in (401, 403):
             raise ProviderError(502, "%s 的 key 无效或没权限" % cfg["label"])
@@ -546,7 +576,7 @@ def music_generate(provider, payload, timeout=600):
         songs = _music_songs(data)
         if songs:
             return {"songs": songs, "lyrics": _music_lyrics(data), "data": data}
-        raise ProviderError(502, "%s 没有返回任务 id：%s" % (cfg["label"], str(body)[:160]))
+        raise ProviderError(502, "%s 没有返回任务 id" % cfg["label"])
 
     deadline = time.time() + timeout
     last = None
@@ -564,7 +594,8 @@ def music_generate(provider, payload, timeout=600):
         done = bool(data.get("is_complete") or data.get("isComplete")) or bool(songs)
         failed = str(data.get("status") or "").lower() in ("failed", "error", "cancelled", "canceled")
         if failed:
-            raise ProviderError(502, "%s 任务失败：%s" % (cfg["label"], str(data)[:160]))
+            raise ProviderError(502, "%s 任务失败：%s"
+                                % (cfg["label"], _safe_field(data, 80) or "未知原因"))
         if done:
             return {"songs": songs, "lyrics": _music_lyrics(data), "data": data}
         last = data.get("status") or "pending"
@@ -762,7 +793,7 @@ def chat(provider, payload):
     except requests.RequestException:
         raise ProviderError(502, "连不上 %s，检查代理设置" % cfg["label"])
     if resp.status_code >= 400:
-        detail = (resp.text or "").strip()[:200]
+        detail = _safe_detail(resp)
         resp.close()
         if resp.status_code in (401, 403):
             raise ProviderError(502, "%s 的 key 无效或没权限" % cfg["label"])

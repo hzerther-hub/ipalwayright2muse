@@ -21,10 +21,12 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 REPO = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(REPO, "tools")
@@ -68,10 +70,18 @@ def _panel_config():
                 values[key.strip().upper()] = val.strip().strip("'\"")
     except OSError:
         pass
-    for key in ("MUSE2API_DIR", "REQUIRED_COUNTRY", "PROXY_VENDOR"):
+    # 环境变量优先于 panel.env。PANEL_ACCESS_CODE_REQUIRED 是个例外：
+    # 它得能显式关掉闸门，所以空值不覆盖 panel.env 里的设置。
+    for key in ("MUSE2API_DIR", "REQUIRED_COUNTRY", "PROXY_VENDOR",
+                "PANEL_BIND_HOST",
+                "PANEL_ACCESS_CODE", "PANEL_ACCESS_CODE_SHA256",
+                "PANEL_LOCK_MODE"):
         env_value = os.environ.get(key, "").strip()
         if env_value:
             values[key] = env_value
+    env_required = os.environ.get("PANEL_ACCESS_CODE_REQUIRED", "").strip()
+    if env_required:
+        values["PANEL_ACCESS_CODE_REQUIRED"] = env_required
     return values
 
 
@@ -288,12 +298,30 @@ def upstream_accounts(upstream_id):
         return []
 
 
+_UPSTREAM = os.environ.get("PANEL_UPSTREAM", "").strip() or "muse2api"
+
+# 线程局部的「当前上游」。核验是慢操作（实测出口 + 浏览器探测），
+# 期间操作者可以在页面上切换上游。如果核验结束后的停用指令按「此刻」
+# 的上游发出去，就会把 A 服务的账号停用到 B 服务去。核验期间把上游
+# 钉死，整轮核验从头到尾都对着同一个服务。
+_UPSTREAM_LOCAL = threading.local()
+
+
 def upstream_id():
     """The upstream the panel is currently pointed at."""
-    return _UPSTREAM
+    pinned = getattr(_UPSTREAM_LOCAL, "id", "")
+    return pinned or _UPSTREAM
 
 
-_UPSTREAM = os.environ.get("PANEL_UPSTREAM", "").strip() or "muse2api"
+@contextmanager
+def pinned_upstream(upstream_id_value):
+    """Pin the upstream for this thread until the block exits."""
+    previous = getattr(_UPSTREAM_LOCAL, "id", "")
+    _UPSTREAM_LOCAL.id = upstream_id_value or ""
+    try:
+        yield upstream_id_value
+    finally:
+        _UPSTREAM_LOCAL.id = previous
 
 
 def set_upstream(upstream_id_value):
@@ -397,9 +425,15 @@ def _ipinfo_via_proxy(proxy_url, timeout=25):
     Reads exactly Content-Length bytes: waiting for EOF would hang on
     keep-alive and report a false negative.
     """
-    host_port = proxy_url.split("://", 1)[1].rstrip("/")
-    host, _, port = host_port.partition(":")
-    port = int(port or 80)
+    # 解析放在 try 里面。以前 host_port/port 的解析在 try 之前，
+    # 一个没带 scheme 的 CHAIN_HTTP_PROXY（比如 "127.0.0.1:7890"）
+    # 会直接 IndexError/ValueError，把整个四步核验炸掉。
+    try:
+        host_port = proxy_url.split("://", 1)[1].rstrip("/")
+        host, _, port = host_port.partition(":")
+        port = int(port or 80)
+    except (IndexError, ValueError, AttributeError):
+        return {"error": "代理地址格式不对：%r" % (proxy_url,)}
     target = "ipinfo.io"
     try:
         sock = socket.create_connection((host, port), timeout=timeout)
@@ -590,7 +624,9 @@ def _probe_blocklist(ip):
         return None
     m = re.search(r"([\d,]+)\s+entries found", body)
     if not m:
-        return {"hits": 0}
+        # 页面结构变了 / 服务返回了别的东西——这是「测不到」，不是
+        # 「没有黑名单」。当成 0 命中就是把源站故障说成合规。
+        return None
     return {"hits": int(m.group(1).replace(",", ""))}
 
 
@@ -601,6 +637,12 @@ def check_ip(ip=None):
         if "error" in current:
             return {"error": current["error"]}
         ip = current["ip"]
+    else:
+        # 手输的 IP 会被拼进五个查询源的 URL。先校验，别让任意文本
+        # 进去（顺便也挡住注入）。
+        ip = _valid_ipv4(str(ip).strip())
+        if not ip:
+            return {"error": "这不是一个合法的 IPv4 地址"}
 
     # The five risk sources are independent and each may take up to its
     # timeout; run them concurrently so one slow source cannot dominate.
@@ -639,8 +681,18 @@ def check_ip(ip=None):
     hosting = bool(ipapi.get("hosting")) if ipapi else False
     is_proxy = bool(ipapi.get("proxy")) if ipapi else False
     vpn = _yes(proxycheck.get("vpn")) if proxycheck else False
-    fraud = (scamalytics or {}).get("fraud_score") or (proxycheck or {}).get("fraud_score") or 0
-    hits = (blocklist or {}).get("hits", 0)
+    # 欺诈分：两个源各算各的，取最大的那个。
+    # 以前用 `or` 串联，scamalytics 读到 0（干净）时是假值，会被
+    # proxycheck 的值盖过去——主源明明说干净，却按次源报了风险。
+    fraud_scores = [s for s in (
+        (scamalytics or {}).get("fraud_score"),
+        (proxycheck or {}).get("fraud_score"),
+    ) if isinstance(s, (int, float))]
+    fraud = int(max(fraud_scores)) if fraud_scores else 0
+    # blocklist 测不到时是 None，不是 0——别把「没测到」当成「0 条拉黑」。
+    hits = (blocklist or {}).get("hits")
+    hits = int(hits) if isinstance(hits, (int, float)) else 0
+    blocklist_unmeasured = blocklist is None
 
     # Hard risks decide the verdict. "hosting" is only advisory: every static
     # residential proxy segment carries a datacenter flag in the IP databases,
@@ -665,6 +717,9 @@ def check_ip(ip=None):
     if hits:
         penalty += min(30, int(hits) * 10)
         hard.append("拉黑记录 %s 条" % hits)
+    if blocklist_unmeasured:
+        # 拉黑源没读到 ≠ 没有拉黑记录。记成提示，别在结论里说「均为 0」。
+        soft.append("拉黑数据源未响应，本项未核对")
 
     score = max(0, 100 - penalty)
     eligible = country_code in MUSE_REGIONS
@@ -678,7 +733,10 @@ def check_ip(ip=None):
         headline = "%s 地区合规，但存在风险：%s" % (country_code, "、".join(hard))
     else:
         verdict = "compliant"
-        headline = "%s 地区合规，代理 / VPN / 欺诈分 / 拉黑项均为 0" % country_code
+        if blocklist_unmeasured:
+            headline = "%s 地区合规，代理 / VPN / 欺诈分均为 0（拉黑项未核对）" % country_code
+        else:
+            headline = "%s 地区合规，代理 / VPN / 欺诈分 / 拉黑项均为 0" % country_code
 
     return {
         "ip": ip,
@@ -906,13 +964,20 @@ def muse2api_safety(exit_data=None, static_data=None):
         session_left = expires - now if expires else 0
         issues = []
         notes = []
+        # exit_ip_match 三态：True 相符 / False 不符 / None 测不到。
+        # 测不到的时候绝不能算「相符」——那会让整个账号在没有核验过的
+        # 情况下报「安全」，正是这个项目反复强调要避免的假绿。
+        if exit_now:
+            exit_match = (pstatus.get("exit_ip") == exit_now)
+        else:
+            exit_match = None
         checks = {
             "enabled": bool(account.get("enabled")),
             "session_ok": bool(account.get("ok")),
             "essential_cookies": bool(account.get("essential_ok")),
             "proxy_configured": bool(pstatus.get("proxy_configured")),
             "proxy_reachable": bool(pstatus.get("proxy_reachable")),
-            "exit_ip_match": (not exit_now) or (pstatus.get("exit_ip") == exit_now),
+            "exit_ip_match": exit_match,
             "session_valid": expires > now,
         }
         if not checks["enabled"]:
@@ -925,9 +990,12 @@ def muse2api_safety(exit_data=None, static_data=None):
             issues.append("未配置代理")
         elif not checks["proxy_reachable"]:
             issues.append("代理不可达")
-        if exit_now and not checks["exit_ip_match"]:
+        if exit_match is False:
             issues.append("账号出口 %s 与当前出口 %s 不一致"
                           % (pstatus.get("exit_ip") or "?", exit_now))
+        elif exit_match is None:
+            # 测不到 ≠ 不安全，但也不能说出口「正常」。记成提示。
+            notes.append("测不到当前出口 IP，无法核对账号出口是否一致")
         if expires and session_left < SESSION_WARN_SECONDS:
             issues.append("会话将在 %.1f 小时后过期" % (session_left / 3600))
         used = quota.get("weekly_used_pct")
@@ -994,9 +1062,16 @@ def muse2api_safety(exit_data=None, static_data=None):
     if not result["accounts"]:
         soft.append("muse2api 账号池为空")
     for account in result["accounts"]:
-        if account["ok"]:
+        if not account["ok"]:
+            continue
+        if account["checks"].get("exit_ip_match") is True:
             result["confirmations"].append(
                 "%s 会话、Cookie、代理出口均正常（剩余 %.1f 小时）"
+                % (account["label"], account["session_left_seconds"] / 3600))
+        else:
+            # 出口没核对成，就别写「代理出口均正常」。
+            result["confirmations"].append(
+                "%s 会话、Cookie 正常；出口未能核对（剩余 %.1f 小时）"
                 % (account["label"], account["session_left_seconds"] / 3600))
 
     result["issues"] = hard
@@ -1417,9 +1492,22 @@ def _run_text(cmd, timeout=20):
     return proc.stdout.decode("utf-8", "replace")
 
 
+_NETSTAT_CACHE = {"at": 0.0, "text": ""}
+_NETSTAT_TTL = 2.0
+
+
 def _listening_pid(port):
-    """PID owning a listening TCP port, via netstat (no third-party deps)."""
-    out = _run_text(["netstat", "-ano"])
+    """PID owning a listening TCP port, via netstat (no third-party deps).
+
+    netstat 的输出缓存两秒。/api/status 会对每个服务查一遍端口，
+    每次查都拉一次 netstat（一次要几十毫秒，还带一个子进程）——
+    缓存之后一轮 status() 只拉一次。
+    """
+    now = time.time()
+    if now - _NETSTAT_CACHE["at"] > _NETSTAT_TTL:
+        _NETSTAT_CACHE["text"] = _run_text(["netstat", "-ano"]) or ""
+        _NETSTAT_CACHE["at"] = now
+    out = _NETSTAT_CACHE["text"]
     if not out:
         return None
     for line in out.splitlines():
@@ -1442,6 +1530,10 @@ def _listening_pid(port):
 
 
 _PID_START_CACHE = {}
+# PID 会被系统回收复用。同一个 PID 在不同进程身上，启动时间不一样。
+# 早先的缓存永久有效，服务重启后 PID 恰好被复用，面板就会显示
+# 上一个进程的启动时间。给缓存加个有效期，过期就重新问一次。
+_PID_START_TTL = 300.0
 
 
 def _process_start_times(pids):
@@ -1449,9 +1541,11 @@ def _process_start_times(pids):
 
     Starting PowerShell costs ~1.8s on its own, so asking per PID made
     /api/status take as many seconds as there were services. Batch it and
-    cache: a PID's start time never changes.
+    cache.
     """
-    wanted = [int(p) for p in pids if p and int(p) not in _PID_START_CACHE]
+    now = time.time()
+    wanted = [int(p) for p in pids
+              if p and _cached_start_time(int(p), now) is None]
     if not wanted:
         return
     script = ";".join(
@@ -1462,17 +1556,28 @@ def _process_start_times(pids):
     for line in (out or "").splitlines():
         pid_text, _, stamp = line.strip().partition("|")
         if pid_text.isdigit() and stamp:
-            _PID_START_CACHE[int(pid_text)] = stamp
+            _PID_START_CACHE[int(pid_text)] = (stamp, now)
+
+
+def _cached_start_time(pid, now):
+    entry = _PID_START_CACHE.get(pid)
+    if not entry:
+        return None
+    stamp, seen = entry
+    if now - seen > _PID_START_TTL:
+        return None
+    return stamp
 
 
 def _process_start_time(pid):
     if not pid:
         return None
     pid = int(pid)
-    if pid in _PID_START_CACHE:
-        return _PID_START_CACHE[pid]
+    stamp = _cached_start_time(pid, time.time())
+    if stamp:
+        return stamp
     _process_start_times([pid])
-    return _PID_START_CACHE.get(pid)
+    return _cached_start_time(pid, time.time())
 
 
 def service_status(target):
@@ -1506,9 +1611,16 @@ def service_start(target):
         return {"ok": True, "message": "already running", "pid": status.get("pid")}
 
     if target == "chain":
-        proc = subprocess.run(
-            [sys.executable, os.path.join(TOOLS, "start_chain.py")],
-            cwd=REPO, capture_output=True, timeout=90)
+        try:
+            proc = subprocess.run(
+                [sys.executable, os.path.join(TOOLS, "start_chain.py")],
+                cwd=REPO, capture_output=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            return {"ok": False,
+                    "message": "启动链式中继超时（90 秒）。链子可能已经起来了，"
+                               "但启动器没返回——检查一下端口 17891。"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "message": "启动链式中继失败：%s" % exc}
         time.sleep(1.5)
         status = service_status(target)
         output = (proc.stdout or b"").decode("utf-8", "replace")
@@ -1520,9 +1632,17 @@ def service_start(target):
     spec = upstreams.get(target)
     if not spec:
         return {"ok": False, "message": "unknown target"}
-    command = spec.get("start")
+    command = list(spec.get("start") or [])
     if not command:
         return {"ok": False, "message": "上游 %s 没有定义启动命令" % target}
+    # 绑定地址按面板的配置来，不听 upstreams.json 里写死的那个。
+    # 注册表里写的是 0.0.0.0，照搬的话面板的「启动」按钮会把带管理
+    # 接口的服务开到局域网上——README 说的是默认只绑 127.0.0.1。
+    bind_host = str(_CONFIG.get("PANEL_BIND_HOST", "") or "").strip() or "127.0.0.1"
+    if "--host" in command:
+        command[command.index("--host") + 1] = bind_host
+    else:
+        command += ["--host", bind_host]
     cwd = spec.get("cwd") or REPO
     data_dir = spec.get("data_dir") or os.path.join(cwd, "data")
     try:
@@ -1539,6 +1659,13 @@ def service_start(target):
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "message": "启动失败：%s" % exc}
     time.sleep(3.0)
+    # 别只看 Popen 没抛异常——端口被占、依赖缺失这类情况，子进程会在
+    # 这 3 秒里直接死掉，端口还是原来那个进程在听。报「已启动」是骗人。
+    if proc.poll() is not None:
+        return {"ok": False,
+                "message": "%s 启动后立刻退出（退出码 %s），看 %s"
+                           % (target, proc.returncode,
+                              os.path.join(data_dir, "server.out.log"))}
     return {"ok": True, "message": "%s started" % target, "pid": proc.pid}
 
 
@@ -1549,8 +1676,13 @@ def service_stop(target):
     pid = status["pid"]
     # Bytes, not text: taskkill writes the console codepage, and decoding it
     # as UTF-8 raises inside the reader thread and kills the call.
-    subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"],
-                   capture_output=True, timeout=30)
+    try:
+        subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"],
+                       capture_output=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "message": "结束 pid %s 超时" % pid}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "message": "结束 pid %s 失败：%s" % (pid, exc)}
     time.sleep(1.5)
     after = service_status(target)
     return {"ok": not after.get("running"),

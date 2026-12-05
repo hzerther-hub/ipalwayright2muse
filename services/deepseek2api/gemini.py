@@ -28,9 +28,11 @@ class UpstreamError(media.MediaError):
 
 def _page():
     import sys
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    sys.path.insert(0, repo)
-    sys.path.insert(0, os.path.join(repo, "lib"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    repo = os.path.dirname(os.path.dirname(here))  # 仓库根：services/deepseek2api → 上一级
+    for path in (os.path.join(here, "lib"), os.path.join(repo, "lib"), repo):
+        if path not in sys.path:
+            sys.path.insert(0, path)
     from cdp import CDP, http_json  # noqa: E402
 
     try:

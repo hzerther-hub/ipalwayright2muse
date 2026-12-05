@@ -29,9 +29,11 @@ class UpstreamError(media.MediaError):
 
 def _page(kind):
     import sys
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    sys.path.insert(0, repo)
-    sys.path.insert(0, os.path.join(repo, "lib"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    repo = os.path.dirname(os.path.dirname(here))  # 仓库根：services/deepseek2api → 上一级
+    for path in (os.path.join(here, "lib"), os.path.join(repo, "lib"), repo):
+        if path not in sys.path:
+            sys.path.insert(0, path)
     from cdp import CDP, http_json  # noqa: E402
 
     try:
@@ -152,7 +154,7 @@ def _run(kind, prompt, timeout, want):
                                     str(page.js("((document.body.innerText || '').match(/额度.{0,30}|积分.{0,30}/) || [''])[0]") or "")[:120])
             if want == "imgs":
                 return {"text": "", "images": got, "videos": []}
-            return {"text": "", "videos": got}
+            return {"text": "", "images": [], "videos": got}
         finally:
             page.close()
 

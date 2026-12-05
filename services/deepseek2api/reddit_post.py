@@ -34,9 +34,11 @@ class UpstreamError(media.MediaError):
 
 def _page(community):
     import sys
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    sys.path.insert(0, repo)
-    sys.path.insert(0, os.path.join(repo, "lib"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    repo = os.path.dirname(os.path.dirname(here))  # 仓库根：services/deepseek2api → 上一级
+    for path in (os.path.join(here, "lib"), os.path.join(repo, "lib"), repo):
+        if path not in sys.path:
+            sys.path.insert(0, path)
     from cdp import CDP, http_json  # noqa: E402
 
     try:
@@ -100,8 +102,7 @@ def _parse_prompt(prompt):
     return community, title, body
 
 
-def _fill_and_submit(page, title, body):
-    js = r"""
+_FILL_JS = r"""
 (function(title, body){
   const form = document.querySelector('textarea[name="title"]')?.closest('form')
             || document.querySelector('form[action*="submit"]');
@@ -121,8 +122,20 @@ def _fill_and_submit(page, title, body):
   if (btn) { btn.click(); return 'clicked'; }
   if (form && form.submit) { form.submit(); return 'form-submit'; }
   return 'no-btn';
-})(T, B)
-""".replace("T", json.dumps(title)).replace("B", json.dumps(body))
+})(__TITLE__, __BODY__)
+"""
+
+
+def _js_string(value):
+    """JSON 编码后是合法 JS 字符串；顺手把 U+2028/2029 换成转义写法。"""
+    return json.dumps(value).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+def _fill_and_submit(page, title, body):
+    """填表脚本用 __TITLE__/__BODY__ 占位，别用单字母（会被模板里的字母顶掉）。"""
+    if _FILL_JS.count("__TITLE__") != 1 or _FILL_JS.count("__BODY__") != 1:
+        raise UpstreamError(500, "发帖脚本模板与占位符冲突")
+    js = _FILL_JS.replace("__TITLE__", _js_string(title)).replace("__BODY__", _js_string(body))
     return page.js(js, await_promise=True) or ""
 
 

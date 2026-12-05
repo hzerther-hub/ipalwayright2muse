@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = HERE
@@ -71,7 +72,9 @@ class LoginSession:
     """One login attempt, driven by a background thread so the UI can poll."""
 
     def __init__(self, email, password, label=""):
-        self.id = "login_%d" % int(time.time() * 1000)
+        # 会话 id 用随机串而不是毫秒时间戳：同一毫秒里发两次登录
+        # 会撞号，后者把前者顶掉。
+        self.id = "login_%s" % uuid.uuid4().hex[:12]
         self.email = email
         self.password = password
         self.label = label or email
@@ -366,12 +369,20 @@ class LoginManager:
             return {"ok": False, "message": "邮箱不能为空"}
         if not password:
             return {"ok": False, "message": "密码不能为空"}
+        # _next_label() 自己要拿这把锁，threading.Lock 不可重入——
+        # 在持锁的时候调它会自己把自己锁死，整个登录请求永远不返回。
+        # 所以先在锁外把标签算好。
+        label = (label or "").strip() or self._next_label()
         with self._lock:
             for session in self._sessions.values():
                 if session.state in (STATE_RUNNING, STATE_NEED_OTP):
                     return {"ok": False,
                             "message": "账号 %s 的登录流程还在跑，先等它结束" % session.label}
-            session = LoginSession(email, password, label or self._next_label())
+            session = LoginSession(email, password, label)
+            # 状态在锁内就置成 RUNNING，session.start() 放到锁外跑
+            # （它会开线程，不能占着锁）。这样第二个并发请求进来时
+            # 看到的是「还在跑」，不会又开一个 Chromium。
+            session.state = STATE_RUNNING
             self._sessions[session.id] = session
             self._order.insert(0, session.id)
         session.start()

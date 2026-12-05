@@ -161,18 +161,21 @@ def check_jump():
             }
 
     country = jump_exit.get("country_code") or ""
-    mainland = country in ("", "CN")
+    # 读不到国家 ≠ 就是中国大陆。core.hop 里已经是
+    # `mainland = (country == "CN") if country else None`，这里是
+    # 「测不到就当中国大陆」——那是对跳板的无端指控。
+    mainland = (country == "CN") if country else None
     checks = {
         "jump_running": alive,
         "jump_exit_known": bool(jump_exit.get("exit_ip")),
-        "not_mainland": not mainland,
+        "not_mainland": (mainland is not True),
     }
     problems = []
     if not alive:
         problems.append("iKuuu 核心未运行（%d 端口无监听），请启动 iKuuuVPN" % port)
     elif not jump_exit:
         problems.append("iKuuu 在运行，但读不到跳板出口 IP")
-    elif mainland:
+    elif mainland is True:
         problems.append("跳板出口是中国大陆（%s），访问不了境外静态节点"
                         % (country or "未知"))
 
@@ -194,6 +197,40 @@ def check_jump():
 # 第 2 步：代理是否开启
 # --------------------------------------------------------------------------
 
+def _proxy_targets(server):
+    """系统代理地址里所有的 host:port。
+
+    Windows 的 ProxyServer 键有两种写法：
+
+      127.0.0.1:7890                            所有协议共用一个
+      http=127.0.0.1:7890;https=127.0.0.1:7890   按协议分列
+
+    早先只认第一种，客户端一旦换成按协议分列的写法，就会永远判
+    「系统代理没指向跳板端口」——明明指对了。
+    """
+    raw = (server or "").strip()
+    if not raw:
+        return []
+    targets = []
+    for part in raw.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" in part:
+            part = part.split("=", 1)[1].strip()
+        if part:
+            targets.append(part)
+    return targets
+
+
+def _split_host_port(target):
+    if ":" in target:
+        host, _, port = target.rpartition(":")
+    else:
+        host, port = target, ""
+    return host.strip().lower().strip("[]"), port.strip()
+
+
 def check_proxy_enabled():
     """系统代理开关 + 链式中继 + 上游节点，三者都通才算代理真的开着。"""
     cfg = core._chain_cfg()
@@ -204,11 +241,16 @@ def check_proxy_enabled():
     upstream = bool(hop.get("upstream_reachable"))
     jump_alive = bool(hop.get("jump_alive"))
 
+    jump_port = str(
+        (cfg.get("CHAIN_HTTP_PROXY") or "http://127.0.0.1:7890").rsplit(":", 1)[-1])
+    sys_points_to_jump = False
+    for target in _proxy_targets(sysproxy.get("server")):
+        host, port = _split_host_port(target)
+        if host in ("127.0.0.1", "localhost", "::1") and (port or "80") == jump_port:
+            sys_points_to_jump = True
+            break
+
     sys_on = sysproxy.get("enabled")
-    sys_points_to_jump = bool(sysproxy.get("server")) and \
-        sysproxy["server"].rsplit(":", 1)[0] in ("127.0.0.1", "localhost") and \
-        sysproxy["server"].rsplit(":", 1)[-1] == str(
-            (cfg.get("CHAIN_HTTP_PROXY") or "http://127.0.0.1:7890").rsplit(":", 1)[-1])
 
     checks = {
         "system_proxy_on": sys_on is True,
@@ -292,6 +334,7 @@ def check_residential_ip():
 
     # 厂商产品线佐证：供应商目录里确有该国家的静态住宅节点
     catalog = core.catalog()
+    catalog_error = catalog.get("error")
     target_nodes = [n for n in catalog.get("nodes", [])
                     if n.get("country") == (REQUIRED_COUNTRY or country)]
 
@@ -309,7 +352,8 @@ def check_residential_ip():
         "zero_fraud_score": fraud is None or fraud == 0,
         "zero_proxycheck_risk": pc_risk is None or pc_risk == 0,
         "not_blacklisted": (hits is None or hits == 0),
-        "vendor_has_target_country": bool(target_nodes),
+        "vendor_has_target_country": (bool(target_nodes) if not catalog_error
+                                      else None),
     }
 
     problems = []
@@ -340,10 +384,15 @@ def check_residential_ip():
         problems.append("proxycheck.io 风险分 %d（应为 0）" % pc_risk)
     if hits:
         problems.append("命中 %d 个黑名单（blocklist.de）" % hits)
-    if not checks["vendor_has_target_country"] and not catalog.get("error"):
+    if checks["vendor_has_target_country"] is False:
         problems.append("供应商目录里没有 %s 静态住宅节点" % country)
 
     notes = []
+    if catalog_error:
+        # 目录没抓到是「没测到」，不是「供应商没有」。早先这里既不给
+        # 问题也不给说明，整张卡红着却说不出为什么。
+        notes.append("供应商目录没抓到（%s），「目录佐证」这一项未核对"
+                     % catalog_error)
     if fraud is None:
         notes.append("scamalytics 测不到欺诈分（源不可达），未据此判不合规")
     if pc_risk is None:
@@ -360,7 +409,8 @@ def check_residential_ip():
 
     return {
         "name": "第3步 · 静态住宅 IP",
-        "ok": all(checks.values()),
+        # 只有明确的 False 才判不合规；None（没测到）不算失败。
+        "ok": all(v is not False for v in checks.values()),
         "subtitle": ("%s · %s/%s · %s 静态住宅节点"
                      % (ipdata.get("ip") or "?", country or "?",
                         ipdata.get("city") or "?", PROXY_VENDOR)),
@@ -412,15 +462,22 @@ def check_node_identity():
 
     # 厂商目录佐证：供应商确实提供该国家的静态住宅节点
     catalog = core.catalog()
+    catalog_error = catalog.get("error")
     target_nodes = [n for n in catalog.get("nodes", [])
                     if n.get("country") == (REQUIRED_COUNTRY or country)]
-    checks["vendor_has_target_static"] = bool(target_nodes)
-    if not target_nodes and not catalog.get("error"):
+    # 目录抓不到时是「没测到」，不是「没有」。记 None：不算通过也不算不合规。
+    checks["vendor_has_target_static"] = (bool(target_nodes)
+                                          if not catalog_error else None)
+    if checks["vendor_has_target_static"] is False:
         problems.append("供应商目录里没有 %s 静态住宅节点" % country)
+    elif catalog_error:
+        problems.append("供应商目录没抓到（%s），「目录佐证」这一项未核对"
+                        % catalog_error)
 
     return {
         "name": "G1 节点归属",
-        "ok": all(checks.values()),
+        # 只有明确的 False 才判不合规；None（没测到）不算失败。
+        "ok": all(v is not False for v in checks.values()),
         "checks": checks,
         "node_host": host,
         "node_port": port,
@@ -636,6 +693,13 @@ def _read_ip(browser, port, context_id):
                     return ip
         return ""
     finally:
+        # 标签页必须显式关掉。page.close() 只关 CDP 的 websocket，
+        # 标签页还留在浏览器里——看门狗每 3 分钟一次，一天能堆几百个
+        # 空白页，把真正在跑流量的那个浏览器拖垮。
+        try:
+            browser.send("Target.closeTarget", {"targetId": target_id})
+        except Exception:  # noqa: BLE001
+            pass
         page.close()
 
 
@@ -715,16 +779,28 @@ def _standalone_browser_probe(proxy_server):
     """
     port = _free_port()
     profile = tempfile.mkdtemp(prefix="m2a_guarantee_")
-    proc = subprocess.Popen(
-        [_chromium(),
-         "--headless=new",
-         "--no-sandbox",
-         "--disable-gpu",
-         "--remote-debugging-port=%d" % port,
-         "--user-data-dir=%s" % profile,
-         "about:blank"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     out = {"proxied_ip": "", "default_ip": "", "error": "", "ok": False}
+    # Popen 也要在 try 里。浏览器路径不对 / 进程起不来时，
+    # FileNotFoundError 会一路冲出整个核验，四层全丢——那本来只是
+    # 「第4步测不到」，不该让整张报告变成「看门狗执行失败」。
+    try:
+        proc = subprocess.Popen(
+            [_chromium(),
+             "--headless=new",
+             "--no-sandbox",
+             "--disable-gpu",
+             "--remote-debugging-port=%d" % port,
+             "--user-data-dir=%s" % profile,
+             "about:blank"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = "起不来独立浏览器：%s: %s" % (type(exc).__name__, exc)
+        try:
+            import shutil
+            shutil.rmtree(profile, ignore_errors=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return out
     try:
         browser, contexts = _browser_contexts(port, proxy_server)
         if not browser or not contexts or not contexts[1]:
@@ -830,7 +906,12 @@ def check_browser_egress(status):
         aid = account.get("id")
         # 代理配置跟着 /status 一起回来——那是**当前上游自己的**账号池，
         # 比去读某个落盘文件可靠。落盘只作为兜底。
-        proxy = account.get("proxy") or _full_proxy(aid)
+        proxy = account.get("proxy") or {}
+        if not (proxy.get("server") or ""):
+            # 回传的代理可能是残缺的（管理接口不回传口令，甚至只回一个
+            # 空壳）。残缺的就去落盘文件里取全的——拿一个空壳去判定
+            # 「没有代理配置」，会让看门狗把好账号停掉。
+            proxy = _full_proxy(aid) or proxy
         server = proxy.get("server") or ""
         if not server:
             problems.append("账号 %s 没有代理配置" % (account.get("label") or aid))
@@ -1003,50 +1084,56 @@ def verify(enforce=False):
       第4步 muse2api 可以用
     """
     started = time.time()
-    status = _muse_admin("GET", "/status")
-    if "error" in status:
-        status = {}
+    # 整轮核验对着同一个上游。一轮核验要好几分钟，期间操作者完全可能
+    # 在页面上切换上游；如果收尾的停用指令按「此刻」的上游发，就会把
+    # A 服务的账号停用到 B 服务去。
+    upstream = core.upstream_id()
+    with core.pinned_upstream(upstream):
+        status = _muse_admin("GET", "/status")
+        if "error" in status:
+            status = {}
 
-    jump = check_jump()
-    proxy = check_proxy_enabled()
-    residential = check_residential_ip()
-    browser = check_browser_egress(status)
-    usable = check_usable(status, browser)
+        jump = check_jump()
+        proxy = check_proxy_enabled()
+        residential = check_residential_ip()
+        browser = check_browser_egress(status)
+        usable = check_usable(status, browser)
 
-    steps = [jump, proxy, residential, usable]
-    ok = all(step["ok"] for step in steps)
+        steps = [jump, proxy, residential, usable]
+        ok = all(step["ok"] for step in steps)
 
-    problems = []
-    for step in steps:
-        problems.extend("%s：%s" % (step["name"], p)
-                        for p in step.get("problems") or [])
+        problems = []
+        for step in steps:
+            problems.extend("%s：%s" % (step["name"], p)
+                            for p in step.get("problems") or [])
 
-    if ok:
-        headline = "muse2api 可以用：出口是 %s 静态住宅 IP %s" % (
-            PROXY_VENDOR, residential.get("ip") or "")
-    else:
-        broken = [s["name"].split(" · ")[0] for s in steps if not s["ok"]]
-        headline = "不满足条件：%s" % "、".join(broken)
+        if ok:
+            headline = "muse2api 可以用：出口是 %s 静态住宅 IP %s" % (
+                PROXY_VENDOR, residential.get("ip") or "")
+        else:
+            broken = [s["name"].split(" · ")[0] for s in steps if not s["ok"]]
+            headline = "不满足条件：%s" % "、".join(broken)
 
-    report = {
-        "ok": ok,
-        "verdict": "usable" if ok else "broken",
-        "headline": headline,
-        "steps": steps,
-        # kept for callers that still read the layer view
-        "layers": [jump, proxy, residential, browser, usable],
-        "problems": problems,
-        "checked_at": int(time.time()),
-        "duration_ms": int((time.time() - started) * 1000),
-        "enforced": [],
-        "browser_running": bool(status.get("browser_running")),
-        "vendor_links": [{"label": label, "url": url}
-                         for label, url in VENDOR_LINKS],
-        "required_country": REQUIRED_COUNTRY,
-    }
+        report = {
+            "ok": ok,
+            "verdict": "usable" if ok else "broken",
+            "headline": headline,
+            "steps": steps,
+            # kept for callers that still read the layer view
+            "layers": [jump, proxy, residential, browser, usable],
+            "problems": problems,
+            "checked_at": int(time.time()),
+            "duration_ms": int((time.time() - started) * 1000),
+            "enforced": [],
+            "browser_running": bool(status.get("browser_running")),
+            "vendor_links": [{"label": label, "url": url}
+                             for label, url in VENDOR_LINKS],
+            "required_country": REQUIRED_COUNTRY,
+            "upstream": upstream,
+        }
 
-    if enforce:
-        report["enforced"] = enforce_report(report)
+        if enforce:
+            report["enforced"] = enforce_report(report)
     return report
 
 
@@ -1153,8 +1240,47 @@ class Watchdog:
                 "running": bool(self._thread and self._thread.is_alive()),
             }
 
-    def run_now(self, enforce=True):
-        report = self._verify(enforce=enforce)
+    def run_now(self, enforce=True, wait=30.0):
+        """Manual re-check.
+
+        The watchdog may already be mid-verification — one round takes
+        minutes (risk probes + browser probe + three static samples).
+        Waiting for the lock forever would hang the HTTP request; wait a
+        bounded time, then hand back the current snapshot saying so.
+        """
+        if not self._verify_lock.acquire(timeout=wait):
+            with self._lock:
+                latest = dict(self.latest or {})
+            return {
+                "ok": False,
+                "verdict": "busy",
+                "headline": "看门狗正在核验中，等这一轮跑完再看结果",
+                "steps": latest.get("steps") or [],
+                "layers": latest.get("layers") or [],
+                "problems": ["核验正在进行中，请稍后再试"],
+                "checked_at": latest.get("checked_at", 0),
+                "duration_ms": 0,
+                "enforced": [],
+                "browser_running": latest.get("browser_running", False),
+                "vendor_links": latest.get("vendor_links") or [],
+                "required_country": REQUIRED_COUNTRY,
+                "upstream": core.upstream_id(),
+            }
+        try:
+            report = verify(enforce=enforce)
+        except Exception as exc:  # noqa: BLE001
+            # 一轮核验炸了（比如某个外部接口抽风）不该变成 HTTP 500——
+            # 那会让页面只看到一个「Internal Server Error」。
+            report = {
+                "ok": False, "verdict": "error",
+                "headline": "核验失败：%s" % exc,
+                "steps": [], "layers": [], "problems": [str(exc)],
+                "checked_at": int(time.time()), "duration_ms": 0,
+                "enforced": [], "browser_running": False,
+                "vendor_links": [], "required_country": REQUIRED_COUNTRY,
+            }
+        finally:
+            self._verify_lock.release()
         with self._lock:
             self.latest = report
             self.history.insert(0, {

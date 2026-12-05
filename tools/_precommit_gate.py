@@ -54,12 +54,72 @@ BENIGN_VALUE = re.compile(
 )
 
 
+GIT_TIMEOUT = 30
+
+
+class GitError(RuntimeError):
+    """git could not be run or did not answer in time.
+
+    A gate that cannot look at the staged content must NOT report PASS.
+    """
+
+
 def git(*args):
-    out = subprocess.run(
-        ["git", "-C", ROOT] + list(args),
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-    )
+    """Run git, with a hard timeout.
+
+    Every git call needs one: a credential helper waiting for input, or an
+    index.lock held by another process, would otherwise wedge the pre-commit
+    hook forever with the commit stuck behind it. A timeout is a failure,
+    never a pass.
+    """
+    cmd = ["git", "-C", ROOT] + list(args)
+    try:
+        out = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=GIT_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise GitError("git %s timed out after %d seconds"
+                       % (" ".join(args), GIT_TIMEOUT))
+    except OSError as exc:
+        raise GitError("git %s failed to start: %s" % (" ".join(args), exc))
     return out.stdout.decode("utf-8", "replace"), out.returncode
+
+
+def staged_files():
+    """Staged paths, verbatim, that still exist in the index.
+
+    `--name-only` C-quotes anything non-ASCII: a file named 测试.env comes
+    back as "\\346\\265\\213\\350\\257\\225.env", which `git show :<path>`
+    cannot resolve - the read fails and the file is skipped, so a real
+    credential walks straight through the gate. `-z` hands back the raw
+    NUL-separated names instead.
+
+    `--name-status` also tells us what happened to each path: a staged
+    deletion has no blob to inspect, and a rename names both sides.
+    """
+    out, rc = git("diff", "--cached", "--name-status", "-z")
+    if rc != 0:
+        raise GitError("cannot list staged files (git diff --cached exited %d)" % rc)
+    tokens = out.split("\0")
+    files = []
+    index = 0
+    while index < len(tokens):
+        status = tokens[index]
+        index += 1
+        if not status:
+            continue
+        code = status[0]
+        if code in ("R", "C"):
+            index += 1          # old path of the rename/copy
+        path = tokens[index] if index < len(tokens) else ""
+        index += 1
+        if code == "D":
+            continue            # deleted: there is no staged blob to read
+        if path:
+            files.append(path)
+    return files
 
 
 def _is_placeholder(value):
@@ -158,16 +218,28 @@ def load_secrets():
 
 
 def main():
-    staged, _ = git("diff", "--cached", "--name-only")
-    files = [f for f in staged.splitlines() if f.strip()]
+    try:
+        return _gate()
+    except GitError as exc:
+        print("\n*** BLOCKED: %s ***" % exc)
+        return 1
+
+
+def _gate():
+    files = staged_files()
     secrets = load_secrets()
     print("staged files: %d" % len(files))
     print("secret literals checked: %d" % len(secrets))
 
     leaks = []
+    unreadable = []
     for rel in files:
         blob, rc = git("show", ":" + rel)
         if rc != 0:
+            # A blob we cannot read is a blob we cannot clear. Skipping it
+            # silently is how a credential in a Chinese-named file got
+            # committed while this gate printed PASS.
+            unreadable.append(rel)
             continue
         for label, val in secrets:
             if val in ALLOW:
@@ -180,6 +252,13 @@ def main():
         for rel, label, val in leaks:
             m = val[:2] + "*" * max(0, len(val) - 4) + val[-2:] if len(val) > 4 else "*" * len(val)
             print("  %-40s <- %-28s %s" % (rel, label, m))
+        return 1
+
+    if unreadable:
+        print("\n*** BLOCKED: staged content could not be read ***")
+        for rel in unreadable:
+            print("  %s" % rel)
+        print("  (inspect these staged blobs by hand before committing)")
         return 1
 
     print("\nPASS: staged blobs contain no credential literals.")

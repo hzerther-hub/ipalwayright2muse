@@ -383,7 +383,8 @@ function fillCallInfo(info){
 }
 async function loadConnect(){
   try {
-    const info = await fetch('/admin/connect').then(r => r.json());
+    // 走 api() 而不是裸 fetch —— /admin/connect 要鉴权，得带管理密钥。
+    const info = await api('/admin/connect');
     fillCallInfo(info);
     return info;
   } catch (e) {

@@ -64,9 +64,12 @@ tools\m2a-panel.cmd status
 tools\m2a-panel.cmd smoke  # 冒烟测试
 
 python tools\_ipdeep_format_test.py  # IPDEEP 凭据格式单元测试（不需要起服务）
+python tools\_access_code_test.py    # 访问闸门单元测试（不需要起服务）
 ```
 
-打开 <http://127.0.0.1:18611>。
+打开 <http://127.0.0.1:18611>。**面板默认上锁**——第一次启动会生成一个
+访问验证码（打印在控制台，也写进 `data/access_code.txt`），在页面上输入
+才能用。详见「访问验证码」一节。
 
 ### 一键启动全部服务（推荐）
 
@@ -130,13 +133,82 @@ python tools\start_all.py start --host 0.0.0.0     # 开放给局域网（默认
 | `MUSE2API_DIR` | 同级目录 `../muse2api` | 面板要管理的那套 muse2api 部署 |
 | `REQUIRED_COUNTRY` | 空 | 出口必须落在哪个国家。**留空 = 任意 Muse 开放地区**；填了才强制那一个 |
 | `PROXY_VENDOR` | `静态住宅代理` | 上游供应商名称，只用于文案与目录佐证 |
+| `PANEL_ACCESS_CODE` | 自动生成 | 访问验证码（详见下一节） |
+| `PANEL_ACCESS_CODE_SHA256` | 空 | 只存验证码的 sha256，不存明文 |
+| `PANEL_ACCESS_CODE_REQUIRED` | `1` | 设为 `0` 关掉访问闸门 |
+| `PANEL_LOCK_MODE` | `runtime` | `runtime` = 运行时锁屏；`startup` = 启动时就必须交出验证码 |
+| `PANEL_BIND_HOST` | `127.0.0.1` | 面板启动上游服务时绑定的地址 |
 
 ```ini
 MUSE2API_DIR=<muse2api 的目录>
 # 可选：锁定出口国家（如 JP / US / CA / SG / MX / AU）。留空 = 任意 Muse 开放地区
 REQUIRED_COUNTRY=
 PROXY_VENDOR=你的供应商名
+# 访问验证码（不写就自动生成一个，见下节）
+PANEL_ACCESS_CODE=
 ```
+
+---
+
+## 访问验证码（准入闸门）
+
+面板不是只读的：它能读代理凭据、启停服务、替人登录 muse.ai。
+「只监听 127.0.0.1」挡不住同机上的另一个程序，更挡不住
+`tools\start_all.py --host 0.0.0.0` 把面板开放到局域网。
+
+**所以面板默认是上锁的：没有正确验证码，所有 `/api/*` 都拒绝。**
+
+### 怎么用
+
+1. 第一次启动时面板会自己生成一个验证码，写进
+   `data/access_code.txt`（已 gitignore），并在控制台打印一遍。
+2. 浏览器打开 <http://127.0.0.1:18611>，会看到一张锁屏卡片。
+3. 输入验证码 → 解锁。会话 cookie 有效期 12 小时，用一次续一次。
+4. 不知道验证码？在本机跑 `python access.py --show`。
+
+也可以自己指定（在 `panel.env` 里写，或设同名环境变量）：
+
+```ini
+PANEL_ACCESS_CODE=你自己挑的一串
+```
+
+不想让明文落盘就只写哈希：
+
+```powershell
+python access.py --hash "你自己挑的一串"   # 打印 sha256，填进 PANEL_ACCESS_CODE_SHA256
+```
+
+验证码在比较前会**去空白并转成大写**，所以大小写和首尾空格都不影响结果。
+
+### 两种锁定模式
+
+| 模式 | 行为 |
+|---|---|
+| `runtime`（默认） | 面板照常启动，但所有 API 都锁着，浏览器里先输验证码才能用 |
+| `startup` | **进程启动时**就必须拿到验证码，拿不到直接退出，不监听端口 |
+
+`startup` 模式下验证码从三个地方来，优先级从高到低：
+命令行 `--code <验证码>`、环境变量 `PANEL_ACCESS_CODE_INPUT`、交互式输入。
+
+> `tools\start_all.py` 会从 `panel.env` / `data\access_code.txt` 取到验证码，
+> 用环境变量传给面板子进程（**不进命令行**——命令行参数在任务管理器里
+> 谁都看得到）。启动器本身是可信的：能读配置文件的程序本来就拥有全部权限。
+
+### 防爆破
+
+连续输错 5 次进冷却 60 秒，再错翻倍，封顶 10 分钟。冷却按客户端 IP 计。
+「锁定面板」按钮可以随时把手上的会话作废。
+
+### 关掉闸门
+
+```ini
+PANEL_ACCESS_CODE_REQUIRED=0
+```
+
+**不建议**。唯一合理的场景是你确认这台机器只有你一个人用，且永远不
+`--host 0.0.0.0`。
+
+---
 
 ### 目录布局的保证
 
@@ -295,6 +367,10 @@ muse.ai 的关键会话 cookie 是 `hatch_sess` / `hatch_vml`，都带 **httpOnl
 ## API
 
 ```
+GET  /api/ping                            探活（不返回任何业务数据，锁着也能探）
+GET  /api/session                         闸门状态：是否要验证码、是否已解锁
+POST /api/unlock                          {code} 提交访问验证码
+POST /api/lock                            作废当前会话（重新上锁）
 GET  /api/status                          服务总览
 GET  /api/layout                          部署布局校验（平级 / 目录 / .env / 账号池）
 GET  /api/exit?ip=<可选>                   单 IP 合规判定与风险评分
@@ -319,17 +395,24 @@ POST /api/service/{muse2api|chain}/{start|stop|restart}
 `用户名:密码@主机:端口`）。`apply=false`（默认）只解析、不落盘；`apply=true`
 写入 `data/chain.env` 并重启链式中继，再回传上游是否可达。密码永不出现在响应里。
 
+**除 `/api/ping`、`/api/session`、`/api/unlock` 外，所有端点都需要先解锁。**
+没解锁的请求返回 `401` + `{"locked": true}`。
+
 ---
 
 ## 安全边界
 
 - 面板只监听 `127.0.0.1`，不对外暴露
-- 所有 `/api/` 无鉴权——但仅本机可达。**若将来要开放，必须先加 token**
+- **所有 `/api/` 都要先过访问验证码**（见「访问验证码」一节）。解锁靠的是
+  一次性的会话 cookie（HttpOnly + SameSite=Strict，12 小时滑动续期）
 - 上游代理凭据（`data/chain.env` 的 SOCKS 用户名/密码）永不回传前端，也不出现在日志里
 - 登录密码只在内存中使用，不落盘、不写日志
 - cookie 只在内存中，面板默认脱敏显示
 - 服务控制是**有副作用**的操作（会启停进程）。这是明确要求的功能，
   按钮即用户动作，不再叠加确认弹窗
+- 面板启动上游服务时按 `PANEL_BIND_HOST`（默认 `127.0.0.1`）绑定，
+  **不照搬** `upstreams.json` 里写死的 `0.0.0.0`——那会把带管理接口的
+  服务开到局域网上
 
 ### 提交前凭据闸门
 
@@ -347,6 +430,7 @@ muse2api 那边的 `.env` / `chain.env` / 账号备注。
 
 ```
 server.py            面板 HTTP 服务（stdlib http.server）
+access.py            访问验证码闸门：校验、会话、防爆破
 core.py              基础能力 + 配置 + 出口检测 + 服务控制
 guarantee.py         出口保证四步核验 + 浏览器实流 + 看门狗
 login.py             muse.ai 登录（多账号、各自一套 cookie）
@@ -362,6 +446,7 @@ tools/
   ipdeep_catalog.py  供应商节点目录抓取
   _panel_smoke.py    冒烟测试
   _ipdeep_format_test.py IPDEEP 两种凭据格式的单元测试（不联网、不碰真实配置）
+  _access_code_test.py 访问闸门的单元测试（不联网、不碰真实配置）
   _precommit_gate.py 凭据闸门
   ...
 data/                面板自身数据（chain.env 等，含明文凭据，已 gitignore）

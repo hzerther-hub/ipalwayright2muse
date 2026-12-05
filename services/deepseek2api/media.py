@@ -25,6 +25,13 @@ class MediaError(Exception):
         self.message = message
 
 
+class MediaValueError(MediaError, ValueError):
+    """请求内容不合法：既是 MediaError（带 400 状态），也是 ValueError。"""
+
+    def __init__(self, message):
+        MediaError.__init__(self, 400, message)
+
+
 def field(obj, name, default=None):
     if obj is None:
         return default
@@ -42,11 +49,47 @@ def load_accounts(path):
     return [a for a in rows if a.get("enabled", True) and (a.get("token") or a.get("cookies"))]
 
 
-def pick_account(path):
+# 每个账号池上次用通的账号：连续调用优先用它，掉线了再换下一个
+_LAST_OK = {}
+
+
+def _same_account(left, right):
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    for key in ("id", "label", "email", "account", "username"):
+        if left.get(key) and right.get(key):
+            return left.get(key) == right.get(key)
+    return left is right
+
+
+def pick_account(path, call=None):
+    """挑一个可用账号。
+
+    带 call 时按账号池顺序一个个试到成功为止（头一个账号掉线不再堵死整条通道），
+    并记住最后用通的账号，下次优先用它。
+    """
     accounts = load_accounts(path)
     if not accounts:
         raise MediaError(503, "账号池里没有可用会话，请先在面板打开登录窗口")
-    return accounts[0]
+    ordered = list(accounts)
+    last = _LAST_OK.get(path)
+    if last is not None:
+        for index, account in enumerate(ordered):
+            if _same_account(account, last):
+                ordered.insert(0, ordered.pop(index))
+                break
+    if call is None:
+        return ordered[0]
+    error = ""
+    for account in ordered:
+        try:
+            result = call(account)
+        except Exception as exc:  # noqa: BLE001
+            error = str(exc)
+            continue
+        _LAST_OK[path] = account
+        return result
+    raise MediaError(502, "账号池里的会话都试了一遍仍失败：%s" % (error or "未知错误"))
 
 
 # 同一站点两次上游调用的最小间隔（秒），可用环境变量 DEEPSEEK2API_MIN_INTERVAL 覆盖。
@@ -107,11 +150,21 @@ def decode_data_url(url):
     mime = (match.group(1) or "application/octet-stream").split(";")[0]
     raw = match.group(3) or ""
     if match.group(2):
-        pad = "=" * ((4 - len(raw) % 4) % 4)
-        data = base64.b64decode(raw + pad)
+        data = decode_base64(raw)
     else:
         data = raw.encode("utf-8")
     return data, mime
+
+
+def decode_base64(raw):
+    """base64 解码失败抛干净的 400（别把 binascii.Error 漏成 500）。"""
+    if isinstance(raw, bytes):
+        raw = raw.decode("ascii", "ignore")
+    data = str(raw or "")
+    try:
+        return base64.b64decode(data + "=" * ((4 - len(data) % 4) % 4))
+    except (ValueError, TypeError) as exc:
+        raise MediaValueError("图片/音频数据不是合法的 base64，无法解析") from exc
 
 
 def guess_name(mime, prefix):
@@ -146,10 +199,9 @@ def add_image(bucket, source, mime=None, name=None):
         mime = source.get("mime") or source.get("media_type") or mime
         name = source.get("filename") or source.get("name") or name
         if b64 and not str(url).startswith("data:"):
-            pad = "=" * ((4 - len(b64) % 4) % 4)
             bucket.append({
                 "kind": "image",
-                "data": base64.b64decode(b64 + pad),
+                "data": decode_base64(b64),
                 "mime": mime or "image/png",
                 "name": name or guess_name(mime or "image/png", "image"),
                 "url": "",
@@ -179,7 +231,7 @@ def add_file(bucket, kind, source, mime=None, name=None, fmt=None):
         }.get(str(source.get("format")).lower()) or source.get("mime") or mime
         name = source.get("name") or name
         if data:
-            raw = data if isinstance(data, bytes) else base64.b64decode(data)
+            raw = data if isinstance(data, bytes) else decode_base64(data)
             bucket.append({
                 "kind": kind,
                 "data": raw,
@@ -215,9 +267,15 @@ def parse_content(content):
             continue
         if not isinstance(item, dict):
             continue
-        kind = (item.get("type") or "text").lower()
+        kind = str(item.get("type") or "text").lower()
         if kind == "text":
-            texts.append(item.get("text") or "")
+            # text 不是字符串（客户发了个对象/数字）也要能拼，别让 join 报 TypeError
+            value = item.get("text")
+            if value is None:
+                value = ""
+            elif not isinstance(value, str):
+                value = str(value)
+            texts.append(value)
         elif kind in ("image_url", "image"):
             add_image(files, item.get("image_url") or item.get("image") or item)
         elif kind in ("input_audio", "audio", "input_audio_url"):
@@ -250,6 +308,9 @@ def _clip(text, limit, keep="tail"):
         room = max(limit - len(note), 0)
         return text[:room] + note
     room = max(limit - len(note) - 1, 0)
+    if room <= 0:
+        # room 为 0 时 text[-0:] 是整段，等于没截断——只留提示语
+        return note
     return note + "\n" + text[-room:]
 
 
@@ -327,24 +388,81 @@ def _unwrap_paths(text):
     return text
 
 
+# 允许回捞本地文件的目录：请求体里的路径一律不算数，只能从这里头捞。
+_ALLOWED_ROOTS = (WORKSPACE_DATA, os.path.join(HERE, "data"))
+_SKIPPED_FILES = []
+_SKIPPED_LOCK = threading.Lock()
+
+
+def allowed_roots():
+    """允许读本地文件的目录（真实路径，解掉 .. 和软链）。"""
+    roots = []
+    for root in _ALLOWED_ROOTS:
+        try:
+            real = os.path.normcase(os.path.realpath(root))
+        except (OSError, ValueError):
+            continue
+        if os.path.isdir(real) and real not in roots:
+            roots.append(real)
+    return roots
+
+
+def path_allowed(path):
+    """路径解析后必须落在允许目录里，否则不读（防本地文件被请求体套出去）。"""
+    try:
+        real = os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError):
+        return False
+    for root in allowed_roots():
+        if real == root or real.startswith(root + os.sep):
+            return True
+    return False
+
+
+def _skip_file(path, reason):
+    with _SKIPPED_LOCK:
+        _SKIPPED_FILES.append({"path": path, "reason": reason})
+        del _SKIPPED_FILES[:-50]
+
+
+def skipped_files():
+    """被跳过的本地文件及原因（排查用，不回给客户端）。"""
+    with _SKIPPED_LOCK:
+        return list(_SKIPPED_FILES)
+
+
 def recover_local_files(prompt):
-    """The client dropped the bytes but left the local path. Read that file."""
+    """The client dropped the bytes but left the local path. Read that file.
+
+    路径只认工作区/数据目录里的（按真实路径校验），请求体里的任意绝对路径不读。
+    """
     if not media_was_omitted(prompt):
         return []
     files = []
     seen = set()
     for match in _WIN_FILE.finditer(_unwrap_paths(prompt)):
         path = match.group(0)
-        if path in seen or not os.path.isfile(path):
-            continue
-        size = os.path.getsize(path)
-        if size <= 0 or size > _FILE_LIMIT:
+        if path in seen:
             continue
         seen.add(path)
+        if not path_allowed(path):
+            _skip_file(path, "路径不在允许目录内")
+            continue
+        real = os.path.realpath(path)
+        if not os.path.isfile(real):
+            continue
+        size = os.path.getsize(real)
+        if size <= 0 or size > _FILE_LIMIT:
+            _skip_file(path, "文件大小不合适")
+            continue
         ext = path.rsplit(".", 1)[-1].lower()
         kind, mime = _FILE_KIND.get(ext, ("file", "application/octet-stream"))
-        with open(path, "rb") as handle:
-            data = handle.read()
+        try:
+            with open(real, "rb") as handle:
+                data = handle.read()
+        except OSError as exc:
+            _skip_file(path, "文件读不出来：%s" % (exc.strerror or "未知错误"))
+            continue
         files.append({
             "kind": kind,
             "data": data,

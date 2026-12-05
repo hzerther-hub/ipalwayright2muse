@@ -126,18 +126,76 @@ def http_ok(url, timeout=10.0):
         return False
 
 
-def pid_alive(pid):
+def pid_state(pid):
+    """这个 PID 还在吗：alive / dead / unknown。
+
+    tasklist 是去问 Windows 的进程服务的，个别机器上它会卡住不动——所以
+    必须带超时。超时只能算「查不出来」：既不能当它活着，也不能当它没了。
+    """
     if not pid:
-        return False
+        return "dead"
     if os.name == "nt":
-        out = subprocess.run(["tasklist", "/FI", "PID eq %d" % int(pid)],
-                             capture_output=True)
-        return str(pid) in out.stdout.decode("utf-8", "replace")
+        try:
+            out = subprocess.run(["tasklist", "/FI", "PID eq %d" % int(pid)],
+                                 capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return "unknown"
+        text = out.stdout.decode("utf-8", "replace")
+        for line in text.splitlines():
+            parts = line.split()
+            # tasklist 的列是：映像名、PID、会话名、会话号、内存
+            if len(parts) >= 2 and parts[1].isdigit() \
+                    and int(parts[1]) == int(pid):
+                return "alive"
+        return "dead"
     try:
         os.kill(int(pid), 0)
-        return True
+        return "alive"
     except OSError:
-        return False
+        return "dead"
+
+
+def process_start_time(pid):
+    """进程创建时间，用来核对「这个 PID 还是不是我们启动的那个」。
+
+    Windows 会回收 PID：光有 PID 分不清「它还是我们的服务」还是「PID
+    已经被别的进程占用了」。创建时间不会变，记在 PID 文件里，杀之前对
+    一下——core.py 用的是同一个思路（比对进程启动时间）。这里用 ctypes
+    直取，省掉每次起一个 PowerShell 的 1.8 秒。
+    """
+    if not pid or os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                         wintypes.DWORD]
+        kernel32.GetProcessTimes.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME)]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        # PROCESS_QUERY_LIMITED_INFORMATION
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return None
+        try:
+            creation = wintypes.FILETIME()
+            exit_time = wintypes.FILETIME()
+            kernel = wintypes.FILETIME()
+            user = wintypes.FILETIME()
+            if not kernel32.GetProcessTimes(handle, ctypes.byref(creation),
+                                           ctypes.byref(exit_time),
+                                           ctypes.byref(kernel),
+                                           ctypes.byref(user)):
+                return None
+            return "%d:%d" % (creation.dwHighDateTime, creation.dwLowDateTime)
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def listening_pid(port):
@@ -171,18 +229,36 @@ def log_file(name):
 
 
 def read_pid(name):
-    path = pid_file(name)
+    """读 PID 文件 → (pid, start_time)；文件没了或坏了就返回 None。
+
+    老格式只有一个 PID，第二行的启动时间没有——那就当「没记过」。
+    """
     try:
-        with open(path, encoding="utf-8") as fh:
-            return int(fh.read().strip())
-    except (OSError, ValueError):
+        with open(pid_file(name), encoding="utf-8") as fh:
+            lines = [ln.strip() for ln in fh.read().splitlines() if ln.strip()]
+    except OSError:
         return None
+    if not lines:
+        return None
+    try:
+        pid = int(lines[0])
+    except ValueError:
+        return None
+    return pid, (lines[1] if len(lines) > 1 else None)
 
 
-def write_pid(name, pid):
+def write_pid(name, pid, start_time=None):
+    """写 PID 文件，顺带记下进程启动时间。
+
+    第二行是启动时间：Windows 会回收 PID，光有 PID 分不清「它还是我们
+    启动的那个」还是「PID 已经被别的进程占用了」——杀之前拿它对一下，
+    别把操作员的浏览器连它开的标签页一起杀掉。
+    """
     os.makedirs(RUN_DIR, exist_ok=True)
     with open(pid_file(name), "w", encoding="utf-8") as fh:
         fh.write(str(pid))
+        if start_time:
+            fh.write("\n%s" % start_time)
 
 
 def clear_pid(name):
@@ -209,6 +285,56 @@ def _panel_env_value(key, default=""):
 def muse_dir():
     return os.path.abspath(_panel_env_value(
         "MUSE2API_DIR", os.path.join(os.path.dirname(REPO), "muse2api")))
+
+
+def chain_listen():
+    """链式中继实际监听的地址（host:port）。
+
+    start_chain.py 的 --listen 会把地址写进 data/chain.env 的 CHAIN_LISTEN。
+    这里必须跟着读——写死 17891 的话，操作员改了端口，中继就成了没人管、
+    也停不掉的孤儿（这个文件里有真密码，只读 CHAIN_LISTEN 这一行）。
+    """
+    try:
+        with open(os.path.join(REPO, "data", "chain.env"), encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("CHAIN_LISTEN="):
+                    value = line.split("=", 1)[1].strip().strip("'\"")
+                    if value:
+                        return value
+    except OSError:
+        pass
+    return "127.0.0.1:%d" % CHAIN_PORT
+
+
+def chain_port():
+    """链式中继的端口。"""
+    try:
+        return int(chain_listen().rsplit(":", 1)[-1])
+    except ValueError:
+        return CHAIN_PORT
+
+
+def _access_code():
+    """面板的访问验证码（硬闸门模式要用来启动面板）。
+
+    先看 panel.env / 环境变量里的明文，再看自动生成的那份
+    （data/access_code.txt）。都拿不到就返回空——面板会自己在启动时
+    生成一个并打印出来。
+    """
+    code = _panel_env_value("PANEL_ACCESS_CODE", "")
+    if code:
+        return code.strip()
+    try:
+        with open(os.path.join(REPO, "data", "access_code.txt"),
+                  encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("code="):
+                    return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
 
 
 def _port_from_app(path):
@@ -251,7 +377,7 @@ def manifest(host=DEFAULT_HOST):
 
     # --- 链式中继：start_chain.py 自己会拉起 chain_proxy.py 并写 chain.pid
     services.append({
-        "name": "chain", "port": CHAIN_PORT, "kind": "chain",
+        "name": "chain", "port": chain_port(), "kind": "chain",
         "cwd": REPO, "cmd": [sys.executable, os.path.join(HERE, "start_chain.py")],
         "health": None, "note": "本地 -> 跳板 -> 静态住宅 SOCKS5",
     })
@@ -268,10 +394,21 @@ def manifest(host=DEFAULT_HOST):
     })
 
     # --- 面板自己
+    panel_cmd = [sys.executable, os.path.join(REPO, "server.py")]
+    # 硬闸门模式：面板启动前必须拿到验证码。验证码走**环境变量**传，
+    # 不走命令行——命令行参数在任务管理器 / wmic 里谁都看得到，
+    # 那等于把闸门的钥匙挂在门口。
+    panel_env = None
+    code = _access_code()
+    if code:
+        panel_env = dict(os.environ)
+        panel_env["PANEL_ACCESS_CODE_INPUT"] = code
     services.append({
         "name": "panel", "port": PANEL_PORT, "kind": "python",
-        "cwd": REPO, "cmd": [sys.executable, os.path.join(REPO, "server.py")],
-        "health": "/api/status", "note": "静态出口 IP 面板（控制面）",
+        "cwd": REPO, "cmd": panel_cmd, "env": panel_env,
+        # 探活用 /api/ping：它不给数据，所以锁着也能探活（/api/status 要
+        # 汇总所有上游，又慢又需要先解锁，不能拿来当健康检查）。
+        "health": "/api/ping", "note": "静态出口 IP 面板（控制面）",
     })
 
     # --- services/*/app.py 自动发现
@@ -413,11 +550,24 @@ def spawn(svc):
     os.makedirs(RUN_DIR, exist_ok=True)
 
     if svc["kind"] == "chain":
-        proc = subprocess.run(svc["cmd"], cwd=svc["cwd"],
-                              capture_output=True, timeout=120)
+        try:
+            proc = subprocess.run(svc["cmd"], cwd=svc["cwd"],
+                                  capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            # 超时只杀掉了 start_chain.py，它拉起来的 chain_proxy.py 还活着
+            # （孤儿），占着端口——得说清楚，不然下次重启会撞车。
+            return False, None, (
+                "启动超时（120 秒）：start_chain.py 已经被杀，"
+                "但它拉起的 chain_proxy.py 可能还活着、占着 %d 端口，"
+                "手动确认一下再重试" % svc["port"])
+        except OSError as exc:
+            return False, None, "启动失败：%s" % exc
         out = (proc.stdout or b"").decode("utf-8", "replace").strip()
         err = (proc.stderr or b"").decode("utf-8", "replace").strip()
         time.sleep(1.0)
+        if proc.returncode != 0:
+            return False, None, (err or out or "链式中继没起来（返回码 %d），"
+                                            "看 data/chain.log" % proc.returncode)
         if port_listening(svc["port"]):
             pid = None
             try:
@@ -426,7 +576,7 @@ def spawn(svc):
             except (OSError, ValueError):
                 pid = None
             if pid:
-                write_pid(name, pid)
+                write_pid(name, pid, process_start_time(pid))
             return True, pid, out or err or "链式中继已启动"
         return False, None, (err or out or "链式中继没起来，看 data/chain.log")
 
@@ -452,10 +602,19 @@ def spawn(svc):
     try:
         proc = subprocess.Popen(svc["cmd"], cwd=cwd, stdout=log,
                                 stderr=subprocess.STDOUT,
-                                creationflags=creation, close_fds=True)
+                                creationflags=creation, close_fds=True,
+                                env=svc.get("env"))
     except Exception as exc:  # noqa: BLE001
         return False, None, "启动失败：%s" % exc
-    write_pid(name, proc.pid)
+    write_pid(name, proc.pid, process_start_time(proc.pid))
+    # 子进程可能一起来就死（端口被占 → WinError 10048）。这时 PID 文件
+    # 里躺着一个死 PID，而健康检查会被「还占着端口的旧进程」应答，结果
+    # 就是「已启动（端口 18612, pid <死的>）」。先确认它还活着。
+    time.sleep(0.8)
+    if proc.poll() is not None:
+        clear_pid(name)
+        return False, None, "启动失败：进程已经退出（返回码 %s），看 %s" % (
+            proc.returncode, os.path.relpath(log_file(name), REPO))
     return True, proc.pid, "pid %s" % proc.pid
 
 
@@ -483,7 +642,9 @@ def wait_healthy(svc, timeout=25.0):
 def stop_service(svc):
     """停一个服务。"""
     name = svc["name"]
-    pid = read_pid(name)
+    record = read_pid(name)
+    pid = record[0] if record else None
+    started = record[1] if record else None
     running_pid = listening_pid(svc["port"])
 
     if name == "chain":
@@ -493,16 +654,33 @@ def stop_service(svc):
                        capture_output=True, timeout=60)
         time.sleep(1.0)
         if port_listening(svc["port"]):
-            # start_chain.py 的 pid 没杀掉，退回按端口杀
-            if running_pid:
-                kill_pid(running_pid)
+            # start_chain.py 的 pid 没杀掉，退回按端口杀。注意 PID 要
+            # 重新取：上面那个 running_pid 是停止之前采的，这一秒里它可能
+            # 已经被系统回收给别的进程了。
+            victim = listening_pid(svc["port"])
+            if victim:
+                kill_pid(victim)
                 time.sleep(1.0)
         clear_pid(name)
         return (not port_listening(svc["port"])), "已停止"
 
     targets = []
-    if pid and pid_alive(pid):
-        targets.append(pid)
+    if pid:
+        state = pid_state(pid)
+        if state == "alive":
+            if started and process_start_time(pid) == started:
+                targets.append(pid)
+            elif started:
+                warn("%s 的 PID 文件过期：PID %d 已经是别的进程了，不动它"
+                     % (name, pid))
+            elif running_pid == pid:
+                targets.append(pid)
+            else:
+                warn("%s 的 PID 文件里没有启动时间，PID %d 可能已被回收，"
+                     "不敢杀它" % (name, pid))
+        elif state == "unknown":
+            warn("%s 查不到 PID %d 的状态（tasklist 超时），先不动它"
+                 % (name, pid))
     if running_pid and running_pid not in targets:
         targets.append(running_pid)
     if not targets:
@@ -532,9 +710,11 @@ def kill_pid(pid):
 # ---------------------------------------------------------------- 命令
 def cmd_status(services):
     head("服务状态")
-    width = max(len(s["name"]) for s in services) + 2
+    # --exclude 可能把服务全过滤掉，这时没有名字可对齐
+    width = max((len(s["name"]) for s in services), default=0) + 2
     for svc in services:
-        pid = read_pid(svc["name"]) or listening_pid(svc["port"])
+        record = read_pid(svc["name"])
+        pid = (record[0] if record else None) or listening_pid(svc["port"])
         up = port_listening(svc["port"])
         if up:
             state = "%s运行%s" % (C["g"], C["x"])
@@ -564,6 +744,14 @@ def cmd_start(services, only=None, wait=25.0):
             failed.append(name)
             continue
         if wait_healthy(svc, timeout=wait):
+            # 健康检查有可能被「还占着端口的旧进程」应答——所以再确认一次
+            # 我们自己拉起来的这个进程还活着。
+            if pid and pid_state(pid) == "dead":
+                bad("%s 启动失败：进程已经死了（端口 %s 可能被别的进程占着）"
+                    % (name, svc["port"]))
+                clear_pid(name)
+                failed.append(name)
+                continue
             ok("%s 已启动（端口 %s，pid %s）" % (name, svc["port"], pid))
         else:
             warn("%s 起来了但健康检查没通过（端口 %s，pid %s）" % (

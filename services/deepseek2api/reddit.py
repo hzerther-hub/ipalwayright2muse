@@ -66,12 +66,12 @@ def promo_link():
 
     当前页找不到礼包入口时，自动切到生成器页再试一次（和 openmusic.py 同款导航）。
     """
-    cdp = checkin._load_cdp()
-    site = next((t for t in checkin._tabs() if "openmusic" in t["host"]), None)
-    if not site:
-        return {"ok": False, "message": "桌面壳里没有 OpenMusic 标签，先把右侧标签切到 OpenMusic"}
     page = None
     try:
+        cdp = checkin._load_cdp()
+        site = next((t for t in checkin._tabs() if "openmusic" in t["host"]), None)
+        if not site:
+            return {"ok": False, "message": "桌面壳里没有 OpenMusic 标签，先把右侧标签切到 OpenMusic"}
         page = cdp.CDP(site["ws"], timeout=30)
         page.send("Runtime.enable")
         data = _run_promo_js(page)

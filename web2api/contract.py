@@ -64,58 +64,131 @@ class ContractMixin:
     def accounts_file(self):
         return os.path.join(self.data_dir, "accounts.json")
 
+    # 子类可以显式指定 .env 的位置。data_dir 被挪到别处时（共享账号池），
+    # .env 仍然在服务自己的目录里——从 data_dir 推导会找错地方。
+    env_file = None
+
+    def _env_path(self):
+        if self.env_file:
+            return self.env_file
+        return os.path.join(os.path.dirname(self.data_dir), ".env")
+
     def load_accounts(self):
         try:
             with open(self.accounts_file, encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
         except (OSError, ValueError):
             return []
+        # accounts.json 里存的是列表。存坏了（写成对象）时不能把 dict
+        # 当列表迭代——那会让每个调用方在 a.get(...) 上炸掉。
+        return data if isinstance(data, list) else []
 
     def save_accounts(self, accounts):
-        os.makedirs(self.data_dir, exist_ok=True)
+        os.makedirs(os.path.dirname(self.accounts_file) or ".", exist_ok=True)
         tmp = self.accounts_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(accounts, f, ensure_ascii=False, indent=1)
         os.replace(tmp, self.accounts_file)
 
+    def _read_env_key(self):
+        """从 .env 里读 key。取**最后**一条匹配行——旧版本是往文件末尾追加，
+        取第一条会让「重新生成」永远不生效。"""
+        try:
+            with open(self._env_path(), encoding="utf-8") as f:
+                value = ""
+                for line in f:
+                    line = line.strip()
+                    if line.startswith(self.key_env + "="):
+                        value = line.split("=", 1)[1].strip().strip("'\"")
+        except OSError:
+            return ""
+        return value
+
+    def _write_env_key(self, value):
+        """把 key 写回 .env，替换掉已有的同名行（不追加）。"""
+        env_path = self._env_path()
+        os.makedirs(os.path.dirname(env_path) or ".", exist_ok=True)
+        prefix = self.key_env + "="
+        kept = []
+        replaced = False
+        if os.path.exists(env_path):
+            with open(env_path, encoding="utf-8") as f:
+                for line in f:
+                    if line.strip().startswith(prefix):
+                        if replaced:
+                            continue  # 重复行只留第一条
+                        kept.append("%s=%s\n" % (prefix, value))
+                        replaced = True
+                    else:
+                        kept.append(line)
+        if not replaced:
+            kept.append("%s=%s\n" % (prefix, value))
+        tmp = env_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(kept)
+        os.replace(tmp, env_path)
+
     def api_key(self):
         value = os.environ.get(self.key_env, "").strip()
         if not value:
-            env_path = os.path.join(os.path.dirname(self.data_dir), ".env")
-            try:
-                with open(env_path, encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        if line.startswith(self.key_env + "="):
-                            value = line.split("=", 1)[1].strip().strip("'\"")
-                            break
-            except OSError:
-                pass
+            value = self._read_env_key()
         if not value:
-            value = "m2a_" + secrets.token_hex(24)
+            # 没有配置就现生成一个，**存下来并读回来**——以前只写不读，
+            # 每调一次 api_key() 就换一个 key，客户端永远 401。
+            generated = os.path.join(self.data_dir, ".generated_key")
             try:
                 os.makedirs(self.data_dir, exist_ok=True)
-                with open(os.path.join(self.data_dir, ".generated_key"), "w",
-                          encoding="utf-8") as f:
-                    f.write(value)
+                with open(generated, encoding="utf-8") as f:
+                    value = f.read().strip()
             except OSError:
-                pass
+                value = ""
+            if not value:
+                value = "m2a_" + secrets.token_hex(24)
+                try:
+                    with open(generated, "w", encoding="utf-8") as f:
+                        f.write(value)
+                except OSError:
+                    pass
         return value
 
     def rotate_key(self):
-        old = self.api_key()
+        """重新生成 API Key。旧 Key 立即失效。
+
+        写 .env 是替换同名行，不是追加——追加的话读的时候取第一条，
+        等于什么都没换。
+        """
         new = "m2a_" + secrets.token_hex(24)
-        env_path = os.path.join(os.path.dirname(self.data_dir), ".env")
         try:
-            os.makedirs(os.path.dirname(env_path), exist_ok=True)
-            with open(env_path, "a", encoding="utf-8") as f:
-                f.write("%s=%s\n" % (self.key_env, new))
+            self._write_env_key(new)
         except OSError:
             pass
-        return {"ok": True, "api_key": new, "previous": old,
-                "message": "已生成新 Key 并立即生效；旧 Key 已失效"}
+        message = "已生成新 Key 并立即生效；旧 Key 已失效"
+        if os.environ.get(self.key_env, "").strip():
+            # 环境变量盖过 .env：这个进程重启后又会用回旧值。
+            message += ("（注意：环境变量 %s 仍然优先于 .env，"
+                        "要让新 Key 长期有效请同步更新它或去掉它）"
+                        % self.key_env)
+        # 不回显旧 Key——那正是操作者以为已经作废的东西，
+        # 也可能进浏览器 devtools 和终端日志。
+        return {"ok": True, "api_key": new, "message": message}
 
     # ---- contract endpoints ---------------------------------------------
+
+    @staticmethod
+    def _mask_proxy(proxy):
+        """回传代理配置时把口令打码。
+
+        代理口令是凭据。这个接口的响应会进浏览器 devtools、面板 UI 和
+        任何 HTTP 代理日志——明文口令不该出现在那里。
+        """
+        if not isinstance(proxy, dict):
+            return proxy
+        masked = dict(proxy)
+        secret = masked.get("password") or masked.get("pass") or ""
+        if secret:
+            masked["password"] = "***"
+            masked["has_password"] = True
+        return masked
 
     def contract_status(self):
         accounts = self.load_accounts()
@@ -127,7 +200,7 @@ class ContractMixin:
                 "ok": a.get("ok"),
                 "expires_at": a.get("expires_at"),
                 "cookies_exp": a.get("cookies_exp") or {},
-                "proxy": a.get("proxy"),
+                "proxy": self._mask_proxy(a.get("proxy")),
                 "quota": a.get("quota") or {},
                 "essential_ok": bool(a.get("cookies") or a.get("token")),
                 "cookie_count": len(a.get("cookies") or {}),

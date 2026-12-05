@@ -131,15 +131,25 @@ def load():
         merged.setdefault("label", key)
         merged.setdefault("admin", DEFAULT_ADMIN)
         merged.setdefault("health", "/healthz")
-        merged.setdefault("key_env", "MUSE2API_KEY")
+        # key_env 的默认值按服务名推：chatgpt2api -> CHATGPT2API_KEY。
+        # 早先一律落成 MUSE2API_KEY，于是没写 key_env 的上游会去读
+        # muse2api 的密钥，面板把别的服务的 Key 显示成 muse2api 的。
+        merged.setdefault("key_env",
+                          "%s_KEY" % str(key).upper().replace("-", "_"))
         merged.setdefault("browser", False)
         merged["links"] = _links_of(merged)
-        merged["cwd"] = _resolve(spec.get("cwd"), REPO)
-        merged["key_file"] = _resolve(spec.get("key_file"))
-        merged["data_dir"] = _resolve(spec.get("data_dir"))
+        # 路径只在 JSON 里真的写了的时候才覆盖。早先无条件覆盖，等于
+        # 把内置默认值（cwd / key_file / data_dir）全冲掉——一个只写了
+        # {"egress": "static"} 的条目会把 key_file 变成空。
+        merged["cwd"] = _resolve(spec.get("cwd"), merged.get("cwd") or REPO)
+        merged["key_file"] = _resolve(spec.get("key_file"),
+                                      merged.get("key_file"))
+        merged["data_dir"] = _resolve(spec.get("data_dir"),
+                                      merged.get("data_dir"))
         # 账号池文件不一定在服务自己的 data/ 下——chatgpt2api 与 longcat2api
         # 共用 deepseek2api 部署里的凭证目录。
-        merged["accounts_file"] = _resolve(spec.get("accounts_file"))
+        merged["accounts_file"] = _resolve(spec.get("accounts_file"),
+                                           merged.get("accounts_file"))
         merged.setdefault("base",
                           "http://127.0.0.1:%s" % (merged.get("port") or 0))
         if merged.get("port"):

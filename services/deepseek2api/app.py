@@ -37,7 +37,7 @@ sys.path.insert(0, os.path.join(REPO, "lib"))
 # 项目自带 lib/（cdp.py 在这里）——REPO 推算到盘根时兜底
 sys.path.insert(0, os.path.join(HERE, "lib"))
 
-from typing import Any  # noqa: E402
+from typing import Any, NoReturn  # noqa: E402
 import uuid  # noqa: E402
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile  # noqa: E402
@@ -155,9 +155,7 @@ def auth(authorization: str = Header(default=None)):
     if not token or token != expected:
         raise HTTPException(
             401,
-            "API Key 无效或缺失（收到 %d 位，应为 %d 位，以 m2a_ 开头）。"
-            "填右上角的管理密钥，不是网页登录 token。"
-            % (len(token), len(expected)))
+            "API Key 无效或缺失。填右上角的管理密钥，不是网页登录 token。")
 
 
 # --------------------------------------------------------------------------
@@ -195,7 +193,8 @@ def clipboard_write(req: ClipboardIn, _=Depends(auth)):
 
 class ProxySwitchIn(BaseModel):
     states: dict[str, bool] = Field(default_factory=dict)
-    proxy: str = ""
+    # 没带 proxy 就沿用已存的地址（带空串才表示清空）
+    proxy: str | None = None
 
 
 @app.get("/admin/proxy")
@@ -268,8 +267,12 @@ def test_account(aid: str, _=Depends(auth)):
 
 
 @app.get("/admin/connect")
-def connect_info(request: Request):
-    """给控制台展示调用地址和 Key，方便其它程序复制。"""
+def connect_info(request: Request, _=Depends(auth)):
+    """给控制台展示调用地址和 Key，方便其它程序复制。
+
+    必须鉴权：这个接口会回传真实的 API Key。少了 Depends(auth) 的话，
+    任何能访问到本机端口的人都能直接拿到密钥。
+    """
     base = str(request.base_url).rstrip("/")
     return {
         "base_url": base,
@@ -624,7 +627,8 @@ class AudioRequest(BaseModel):
     negative_tags: str | None = None
 
 
-def _raise(exc):
+def _raise(exc) -> NoReturn:
+    """把上游异常翻成 HTTP 错误；标了 NoReturn，调用点后面的变量就算已经赋值。"""
     status = getattr(exc, "status", 502)
     message = getattr(exc, "message", str(exc))
     raise HTTPException(status, message)
@@ -734,6 +738,8 @@ def _deepseek(req, prompt, files):
     for path in (svc.accounts_file, os.path.join(media.WORKSPACE_DATA, "accounts.json")):
         media.mark_use(path, accounts[0])
     thinking = _which(req.model) == "deepseek-reasoner"
+    text = ""
+    reasoning = ""
     try:
         resp, session_id, http, headers = upstream.open_completion(
             accounts[0], prompt, thinking, files)
@@ -891,10 +897,13 @@ def _api_forward(provider, upstream_model, req):
         payload["temperature"] = req.temperature
     if req.max_tokens is not None:
         payload["max_tokens"] = req.max_tokens
+    result: Any = None
     try:
         result = api_providers.chat(provider, payload)
     except api_providers.ProviderError as exc:
         _raise(exc)
+    if result is None:
+        raise HTTPException(502, "上游没有返回结果")
     if req.stream:
         def gen():
             try:
@@ -910,7 +919,10 @@ def _api_forward(provider, upstream_model, req):
 
 def _api_music(req, upstream_model, base):
     """openmusic 官方 API（付费生歌）：提交任务并轮询到完成。"""
-    prompt, _files = media.collect_messages(req.messages)
+    try:
+        prompt, _files = media.collect_messages(req.messages)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     prompt = (prompt or "").strip()
     if not prompt:
         raise HTTPException(400, "请提供歌曲描述")
@@ -1011,9 +1023,13 @@ def chat_completions(req: ChatRequest, request: Request, _=Depends(auth)):
         return _api_music(req, upstream_model, str(request.base_url).rstrip("/"))
     if provider:
         return _api_forward(provider, upstream_model, req)
-    prompt, files = media.collect_messages(req.messages)
+    try:
+        prompt, files = media.collect_messages(req.messages)
+        files.extend(_refs(req))
+    except ValueError as exc:
+        # 请求内容不合法（比如图片不是合法 base64）：干净地回 400，别漏成 500
+        raise HTTPException(400, str(exc))
     base = str(request.base_url).rstrip("/")
-    files.extend(_refs(req))
     if media.media_was_omitted(prompt):
         have = {item.get("name") for item in files}
         for item in media.recover_local_files(prompt):
@@ -1077,7 +1093,8 @@ def chat_completions(req: ChatRequest, request: Request, _=Depends(auth)):
         return _openai_text(req.model, text)
     if target == "zhipu-chat":
         try:
-            result = zhipu.chat(media.pick_account(zhipu.ACCOUNTS), prompt)
+            result = media.pick_account(
+                zhipu.ACCOUNTS, lambda acc: zhipu.chat(acc, prompt))
         except media.MediaError as exc:
             _raise(exc)
         text = result.get("text") or ""
@@ -1088,7 +1105,8 @@ def chat_completions(req: ChatRequest, request: Request, _=Depends(auth)):
         if not prompt.strip():
             raise HTTPException(400, "请提供画面描述")
         try:
-            result = zhipu.generate_image(media.pick_account(zhipu.ACCOUNTS), prompt)
+            result = media.pick_account(
+                zhipu.ACCOUNTS, lambda acc: zhipu.generate_image(acc, prompt))
         except media.MediaError as exc:
             _raise(exc)
         text = result.get("text") or ""
@@ -1229,23 +1247,24 @@ def chat_completions(req: ChatRequest, request: Request, _=Depends(auth)):
             return _stream_text(req.model, text)
         return _openai_text(req.model, text)
     try:
-        account = media.pick_account(longcat.ACCOUNTS)
-        if target == "longcat-image":
-            result = longcat.generate_image(
-                account, prompt,
-                size=req.aspect_ratio or req.size or "16:9",
-                style=req.style or "default",
-                files=files)
-        elif target == "longcat-video":
-            result = longcat.generate_video(
-                account, prompt,
-                size=req.aspect_ratio or req.size or "16:9",
-                mode=req.video_mode or "single",
-                files=files)
-        elif target == "longcat-research":
-            result = longcat.research(account, prompt, files)
-        else:
-            result = longcat.chat(account, prompt, files, thinking=False)
+        def _longcat_call(account):
+            if target == "longcat-image":
+                return longcat.generate_image(
+                    account, prompt,
+                    size=req.aspect_ratio or req.size or "16:9",
+                    style=req.style or "default",
+                    files=files)
+            if target == "longcat-video":
+                return longcat.generate_video(
+                    account, prompt,
+                    size=req.aspect_ratio or req.size or "16:9",
+                    mode=req.video_mode or "single",
+                    files=files)
+            if target == "longcat-research":
+                return longcat.research(account, prompt, files)
+            return longcat.chat(account, prompt, files, thinking=False)
+        # 账号池里一个会话掉线不该堵死整条通道：挨个试到成功为止
+        result = media.pick_account(longcat.ACCOUNTS, _longcat_call)
     except media.MediaError as exc:
         _raise(exc)
     text = result.get("text") or ""
@@ -1262,7 +1281,10 @@ def chat_completions(req: ChatRequest, request: Request, _=Depends(auth)):
 @app.post("/v1/images/generations")
 @app.post("/v1/images/edits")
 def create_image(req: ImageRequest, request: Request, _=Depends(auth)):
-    files = media.extra_refs(req.image, req.image_url, req.reference_image, req.images)
+    try:
+        files = media.extra_refs(req.image, req.image_url, req.reference_image, req.images)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     if not (req.prompt or "").strip() and not files:
         raise HTTPException(400, "请提供提示词或参考图")
     base = str(request.base_url).rstrip("/")
@@ -1271,7 +1293,8 @@ def create_image(req: ImageRequest, request: Request, _=Depends(auth)):
     runner = {
         "doubao-image": lambda: doubao.generate_image(req.prompt),
         "gemini-image": lambda: gemini.generate_image(req.prompt),
-        "zhipu-image": lambda: zhipu.generate_image(media.pick_account(zhipu.ACCOUNTS), req.prompt),
+        "zhipu-image": lambda: media.pick_account(
+            zhipu.ACCOUNTS, lambda acc: zhipu.generate_image(acc, req.prompt)),
         "jimeng-image": lambda: jimeng.generate_image(req.prompt),
     }
     if model in runner:
@@ -1285,12 +1308,14 @@ def create_image(req: ImageRequest, request: Request, _=Depends(auth)):
         return {"created": int(time.time()), "data": [{"url": u} for u in urls]}
     # 默认 LongCat（带参考图/比例/风格）
     try:
-        result = longcat.generate_image(
-            media.pick_account(longcat.ACCOUNTS),
-            req.prompt,
-            size=req.aspect_ratio or req.size or "16:9",
-            style=req.style or "default",
-            files=files)
+        result = media.pick_account(
+            longcat.ACCOUNTS,
+            lambda acc: longcat.generate_image(
+                acc,
+                req.prompt,
+                size=req.aspect_ratio or req.size or "16:9",
+                style=req.style or "default",
+                files=files))
     except media.MediaError as exc:
         _raise(exc)
     urls = result.get("images") or []
@@ -1307,20 +1332,26 @@ def create_image(req: ImageRequest, request: Request, _=Depends(auth)):
 @app.post("/v1/videos")
 @app.post("/v1/videos/generations")
 def create_video(req: VideoRequest, _=Depends(auth)):
-    files = media.extra_refs(req.image, req.image_url, req.reference_image, req.images)
+    try:
+        files = media.extra_refs(req.image, req.image_url, req.reference_image, req.images)
+        if req.video or req.video_url:
+            files.extend(media.extra_refs(req.video, req.video_url))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
     if req.video or req.video_url:
-        files.extend(media.extra_refs(req.video, req.video_url))
         for item in files[-2:]:
             item["kind"] = "video"
     if not (req.prompt or "").strip() and not files:
         raise HTTPException(400, "请提供提示词，视频续写还要带原视频")
     try:
-        result = longcat.generate_video(
-            media.pick_account(longcat.ACCOUNTS),
-            req.prompt,
-            size=req.aspect_ratio or req.size or "16:9",
-            mode=req.video_mode or "single",
-            files=files)
+        result = media.pick_account(
+            longcat.ACCOUNTS,
+            lambda acc: longcat.generate_video(
+                acc,
+                req.prompt,
+                size=req.aspect_ratio or req.size or "16:9",
+                mode=req.video_mode or "single",
+                files=files))
     except media.MediaError as exc:
         _raise(exc)
     urls = result.get("videos") or result.get("images") or []
@@ -1444,7 +1475,8 @@ async def transcribe(file: UploadFile = File(...), model: str = Form("chatgpt"),
             result = chatgpt.chat(prompt, audio)
             text = result.get("text") or ""
         elif target.startswith("longcat"):
-            result = longcat.chat(media.pick_account(longcat.ACCOUNTS), prompt, audio)
+            result = media.pick_account(
+                longcat.ACCOUNTS, lambda acc: longcat.chat(acc, prompt, audio))
             text = result.get("text") or ""
         else:
             result_prompt, _ = media.collect_messages([])

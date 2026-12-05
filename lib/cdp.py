@@ -93,4 +93,10 @@ class CDP:
 def http_json(url: str, timeout: float = 5.0):
     if requests is None:
         raise _missing("requests")
-    return requests.get(url, timeout=timeout).json()
+    # requests 默认读 HTTP_PROXY/HTTPS_PROXY 环境变量，而这个项目整个就是
+    # 架在本地代理上的——走代理去问 127.0.0.1 的 CDP 端点必然连不上，
+    # 登录取 cookie、签到、发帖会一起废掉。跟 upstream.py / api_providers.py
+    # 一样，把环境代理关掉。
+    session = requests.Session()
+    session.trust_env = False
+    return session.get(url, timeout=timeout).json()

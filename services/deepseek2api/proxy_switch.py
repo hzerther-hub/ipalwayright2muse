@@ -134,8 +134,13 @@ def view():
 
 
 def save(states, proxy):
-    data = {s: bool((states or {}).get(s)) for s in SITES}
-    data["proxy"] = (proxy or "").strip()
+    """只改请求里真正带了的站点，其余保持原样（别把没提到的站点悄悄关掉）。"""
+    data = dict(load())
+    for site in SITES:
+        if site in (states or {}):
+            data[site] = bool(states.get(site))
+    if proxy is not None:
+        data["proxy"] = str(proxy).strip()
     os.makedirs(os.path.dirname(PATH), exist_ok=True)
     tmp = PATH + ".tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
@@ -183,7 +188,7 @@ def geo():
     now = time.time()
     if now - _GEO["time"] < 300:
         return {"proxy": _GEO["proxy"], "direct": _GEO["direct"]}
-    data = load()
+    data = view()
     proxy_addr = data.get("effective") or ""
     out = {}
     for name, proxies in (("proxy", {"http": proxy_addr, "https": proxy_addr} if proxy_addr else None),

@@ -7,9 +7,12 @@ the SSE stream. Cookie and token values stay in the account file.
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import os
+import socket
 import sys
+import urllib.parse
 
 import requests
 
@@ -129,7 +132,10 @@ def _check(resp, what):
         body = resp.json()
     except ValueError:
         raise UpstreamError(502, "%s失败：DeepSeek 没有返回 JSON" % what)
-    if isinstance(body, dict) and body.get("code") not in (None, 0):
+    if not isinstance(body, dict):
+        # 返回的不是一个对象：包一层，别让调用方 .get() 报 AttributeError
+        return {"raw": body}
+    if body.get("code") not in (None, 0):
         message = _biz_message(resp)
         if "INVALID_TOKEN" in message or "Missing Token" in message:
             raise UpstreamError(502, "DeepSeek 网页登录已失效，请在登录窗口重新登录")
@@ -159,6 +165,50 @@ def _pow_header(http, headers, target_path=COMPLETION_PATH):
     ).decode()
 
 
+def _public_url_ok(url):
+    """只放行公网 http(s) 链接：内网/回环/链路本地一律不下载（防 SSRF）。"""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https"):
+        raise UpstreamError(400, "参考文件链接只支持 http/https")
+    host = parsed.hostname or ""
+    if not host:
+        raise UpstreamError(400, "参考文件链接没有主机名")
+    if os.environ.get("DEEPSEEK2API_ALLOW_PRIVATE_URL") == "1":
+        return url
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (socket.gaierror, UnicodeError) as exc:
+        raise UpstreamError(400, "参考文件链接的主机名解析不了") from exc
+    for info in infos:
+        try:
+            addr = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if (addr.is_private or addr.is_loopback or addr.is_link_local
+                or addr.is_reserved or addr.is_multicast or addr.is_unspecified):
+            raise UpstreamError(400, "参考文件链接指向内网地址，不允许")
+    return url
+
+
+def _fetch_reference(http, url, mime):
+    """下载参考文件：只走公网 http(s)，出错抛干净的错误，不把异常漏成 500。"""
+    _public_url_ok(url)
+    try:
+        fetched = http.get(url, timeout=60)
+    except requests.Timeout as exc:
+        raise UpstreamError(504, "下载参考文件超时") from exc
+    except requests.RequestException as exc:
+        raise UpstreamError(502, "下载参考文件失败：%s" % str(exc)[:80]) from exc
+    try:
+        if fetched.status_code >= 400:
+            raise UpstreamError(502, "下载参考文件失败（HTTP %s）" % fetched.status_code)
+        payload = fetched.content
+        mime = fetched.headers.get("content-type") or mime
+    finally:
+        fetched.close()
+    return payload, mime
+
+
 def upload_files(account, http, headers, files):
     ids = []
     for item in files or []:
@@ -166,11 +216,7 @@ def upload_files(account, http, headers, files):
         name = item.get("name") or "file.bin"
         mime = item.get("mime") or "application/octet-stream"
         if not payload and item.get("url"):
-            fetched = http.get(item["url"], timeout=60)
-            if fetched.status_code >= 400:
-                raise UpstreamError(502, "下载参考文件失败")
-            payload = fetched.content
-            mime = fetched.headers.get("content-type") or mime
+            payload, mime = _fetch_reference(http, item["url"], mime)
         if not payload:
             raise UpstreamError(400, "参考文件是空的")
         pow_header = _pow_header(http, headers, "/api/v0/file/upload_file")
