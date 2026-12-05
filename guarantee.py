@@ -1088,6 +1088,28 @@ def verify(enforce=False):
     # 在页面上切换上游；如果收尾的停用指令按「此刻」的上游发，就会把
     # A 服务的账号停用到 B 服务去。
     upstream = core.upstream_id()
+    if _egress_policy() == "none":
+        with core.pinned_upstream(upstream):
+            status = _muse_admin("GET", "/status")
+        # 用户已把「使用 IPDEEP 静态 IP」关掉（或上游本就直连）：
+        # 出口保证不适用。此时再报「系统代理没开、出口不是静态 IP」
+        # 是把用户的主动选择报成故障——直连本来就不要求那条链路。
+        return {
+            "ok": True,
+            "verdict": "off",
+            "headline": "出口保证已按开关关闭：muse2api 直连运行，不核对静态住宅出口",
+            "steps": [],
+            "layers": [],
+            "problems": [],
+            "checked_at": int(time.time()),
+            "duration_ms": 0,
+            "enforced": [],
+            "browser_running": bool(status.get("browser_running")) if status else False,
+            "vendor_links": [{"label": label, "url": url}
+                             for label, url in VENDOR_LINKS],
+            "required_country": REQUIRED_COUNTRY,
+            "upstream": upstream,
+        }
     with core.pinned_upstream(upstream):
         status = _muse_admin("GET", "/status")
         if "error" in status:

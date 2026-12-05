@@ -329,6 +329,20 @@ label.sw{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-
       <h2>跳板状态</h2>
       <p class="sub">跳板出口与链路三层健康（中继 → 跳板 → 上游静态住宅节点）。</p>
       <div class="card" id="hopCard"><span class="spin"></span> 正在探测…</div>
+      <div class="card" id="staticSwitchCard" style="display:none">
+        <h3>muse2api 出口开关</h3>
+        <p class="sub" style="margin-top:0">
+          打开：muse2api 的启用账号全部走 <b style="color:var(--text)">链式中继 → iKuuu 跳板 → IPDEEP 静态住宅</b>，
+          看门狗按 static 策略核验，出口不符即停用账号。
+          关闭：清空启用账号的代理，muse2api 直连（跟随系统代理），看门狗不再停用账号。
+        </p>
+        <div class="row">
+          <label class="sw"><input type="checkbox" id="staticProxyOn"> 使用 IPDEEP 静态 IP</label>
+          <button class="btn primary" id="staticProxyApply">应用</button>
+        </div>
+        <div class="hint" id="staticProxyHint">切换即时生效，无需重启 muse2api；关闭后账号需重新测试。</div>
+        <div id="staticProxyBody"></div>
+      </div>
       <div class="card">
         <h3>IPDEEP 上游凭据</h3>
         <p class="sub" style="margin-top:0">
@@ -744,8 +758,10 @@ function stepHtml(step, index) {
 }
 
 function guaranteeHtml(report) {
-  const ok = report.ok;
-  const badge = ok ? '<span class="badge ok">✓ muse2api 可以用</span>'
+  const off = report.verdict === 'off';
+  const ok = report.ok && !off;
+  const badge = off ? '<span class="badge idle">○ 出口保证已关闭</span>'
+    : ok ? '<span class="badge ok">✓ muse2api 可以用</span>'
     : '<span class="badge bad">✗ 条件不满足</span>';
   let html = '<div class="hero"><div style="flex:1;min-width:260px">' + badge +
     '<div style="margin-top:10px;font-size:14px">' + esc(report.headline || '') + '</div>' +
@@ -1384,7 +1400,89 @@ async function loadHop() {
     card.innerHTML = '<div class="err">探测失败：' + esc(e.message) + '</div>';
   }
   loadIpdeep();
+  loadStaticSwitch();
 }
+
+/* ---------- muse2api 出口开关 ---------- */
+async function loadStaticSwitch() {
+  const card = $('#staticSwitchCard');
+  if (!card) return;
+  if (CURRENT_UPSTREAM !== 'muse2api') {
+    card.style.display = 'none';
+    return;
+  }
+  card.style.display = '';
+  const box = $('#staticProxyBody');
+  box.innerHTML = '<span class="spin"></span> 正在读取开关状态…';
+  try {
+    const d = await api('/api/static-proxy');
+    if (!d.supported) { card.style.display = 'none'; return; }
+    $('#staticProxyOn').checked = !!d.on;
+    let html = '<div class="note' + (d.on ? '' : ' warn') + '">' +
+      (d.on
+        ? '开关已打开：muse2api 走 ' + esc(d.relay_url) +
+          ' → IPDEEP 静态住宅' +
+          (d.relay_alive ? '' : '　<b style="color:var(--text)">链式中继未运行</b>')
+        : '开关已关闭：muse2api 直连，不核对静态住宅出口') +
+      '</div>';
+    const accs = d.accounts || [];
+    if (accs.length) {
+      html += '<div class="scroll" style="margin-top:10px"><table><thead><tr>' +
+        '<th>账号</th><th>代理</th><th>对齐</th></tr></thead><tbody>';
+      accs.forEach(a => {
+        html += '<tr><td>' + esc(a.label) + '</td>' +
+          '<td class="mono" style="color:var(--muted)">' +
+          (a.server ? esc(a.server) : '<span style="color:var(--muted)">（无，直连）</span>') + '</td>' +
+          '<td>' + (a.aligned ? '<span class="pill yes">✓ 走链路</span>'
+                              : '<span class="pill no">✗ 未走链路</span>') + '</td></tr>';
+      });
+      html += '</tbody></table></div>';
+      if (d.on && d.unaligned_count) {
+        html += '<div class="note warn">有 ' + d.unaligned_count +
+          ' 个启用账号还没走到链路上，点「应用」可强制对齐。</div>';
+      }
+    } else {
+      html += '<div class="note">muse2api 账号池里没有启用中的账号。</div>';
+    }
+    box.innerHTML = html;
+  } catch (e) {
+    box.innerHTML = '<div class="err">读取开关状态失败：' + esc(e.message) + '</div>';
+  }
+}
+
+async function applyStaticSwitch() {
+  const box = $('#staticProxyBody');
+  const btn = $('#staticProxyApply');
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span>';
+  box.innerHTML = '<span class="spin"></span> 正在切换…';
+  try {
+    const d = await api('/api/static-proxy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ on: !$('#staticProxyOn').checked }),
+    });
+    $('#staticProxyOn').checked = !!d.on;
+    let html = '<div class="note' + (d.ok ? '' : ' bad') + '">' + esc(d.message || '已切换') + '</div>';
+    if (d.failed && d.failed.length) {
+      html += d.failed.map(f => '<div class="note bad">✗ ' + esc(f) + '</div>').join('');
+    }
+    if (d.on && !d.relay_alive) {
+      html += '<div class="note warn">链式中继没有起来，请到「服务控制」启动 chain。</div>';
+    }
+    box.innerHTML = html;
+    loadStaticSwitch();
+    if (d.ok) loadHop();
+  } catch (e) {
+    box.innerHTML = '<div class="err">切换失败：' + esc(e.message) + '</div>';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+$('#staticProxyApply').addEventListener('click', applyStaticSwitch);
 
 /* ---------- IPDEEP 上游凭据（两种粘贴格式） ---------- */
 async function loadIpdeep() {

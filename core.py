@@ -1338,6 +1338,122 @@ def apply_ipdeep_proxy(text, restart=True):
 
 
 # --------------------------------------------------------------------------
+# muse2api 出口开关：让 muse2api 走 IPDEEP 静态住宅，还是直连
+# --------------------------------------------------------------------------
+
+RELAY_URL = "http://%s:%d" % RELAY_LISTEN
+
+
+def static_switch_state():
+    """The muse2api static-IP switch: is it on, and do the accounts follow it?
+
+    The switch IS the upstream's egress policy (upstreams.json):
+      static - every enabled account must egress through the chain relay
+      none   - direct connection; no static expectations, no auto-disable
+    One source of truth, so the watchdog can never disagree with the page.
+
+    Only meaningful while the panel points at muse2api; other upstreams
+    report ``supported: False``.
+    """
+    if upstream_id() != "muse2api":
+        return {"supported": False, "upstream": upstream_id()}
+    policy = upstreams.egress_of("muse2api")
+    accounts = []
+    for account in _account_store():
+        if not account.get("enabled"):
+            continue
+        server = (account.get("proxy") or {}).get("server") or ""
+        accounts.append({
+            "id": account.get("id"),
+            "label": account.get("label") or account.get("id"),
+            "server": server,
+            "aligned": server == RELAY_URL,
+        })
+    cfg = _chain_cfg()
+    return {
+        "supported": True,
+        "upstream": "muse2api",
+        "on": policy == "static",
+        "policy": policy,
+        "relay_url": RELAY_URL,
+        "relay_alive": _port_open(*RELAY_LISTEN),
+        "node": (cfg.get("CHAIN_SOCKS_HOST") or "").strip() or None,
+        "accounts": accounts,
+        "unaligned_count": sum(1 for a in accounts if not a["aligned"]),
+    }
+
+
+def set_static_switch(on):
+    """Flip the switch: route muse2api through the IPDEEP chain, or direct.
+
+    ON  - every enabled account's proxy is pointed at the chain relay
+         (client -> relay -> iKuuu -> IPDEEP static residential). The relay
+         is brought up if it is down: an account pointed at a dead relay
+         falls back to the system proxy, which is exactly what the switch
+         promises not to do.
+    OFF - the enabled accounts' proxies are cleared, so muse2api connects
+         directly. The accounts come back as "untested" - a cleared proxy
+         must be re-tested before it serves traffic again.
+
+    Returns the new state plus what was actually patched.
+    """
+    value = bool(on)
+    if upstream_id() != "muse2api":
+        return {"ok": False, "supported": False,
+                "message": "出口开关只对 muse2api 生效"}
+    policy = "static" if value else "none"
+    if upstreams.set_egress("muse2api", policy) is False:
+        return {"ok": False,
+                "message": "出口策略写入失败：upstreams.json 不可写"}
+
+    relay_alive = _port_open(*RELAY_LISTEN)
+    relay_started = False
+    if value and not relay_alive:
+        svc = service_start("chain")
+        relay_started = bool(svc.get("ok"))
+        relay_alive = _port_open(*RELAY_LISTEN)
+
+    updated, failed = [], []
+    for account in _account_store():
+        if not account.get("enabled"):
+            continue
+        aid = account.get("id")
+        label = account.get("label") or aid
+        server = (account.get("proxy") or {}).get("server") or ""
+        if value:
+            if server == RELAY_URL:
+                continue  # already on the chain; don't disturb a working account
+            payload = {"proxy": {"server": RELAY_URL}}
+        else:
+            if not server:
+                continue
+            payload = {"proxy": None}
+        res = upstream_request("muse2api", "PATCH", "/accounts/%s" % aid,
+                               payload, timeout=30)
+        if "error" in res:
+            failed.append("%s：%s" % (label, res.get("error")))
+        else:
+            updated.append(label)
+
+    state = static_switch_state()
+    state["ok"] = not failed
+    state["relay_started"] = relay_started
+    state["updated"] = updated
+    state["failed"] = failed
+    state["message"] = (
+        "已切换到「%s」：%d 个账号已更新代理%s"
+        % ("使用 IPDEEP 静态 IP" if value else "直连",
+           len(updated),
+           ("；%d 个失败" % len(failed)) if failed else "，无需变动账号已跳过")
+    )
+    if value and state["unaligned_count"]:
+        state["message"] += "，仍有 %d 个账号未对齐（见下方清单）" % state["unaligned_count"]
+    if not value:
+        state["message"] += "；被清空代理的账号需重新测试后才提供服务"
+    return state
+
+
+# --------------------------------------------------------------------------
 # jump hop + chain health
 # --------------------------------------------------------------------------
 

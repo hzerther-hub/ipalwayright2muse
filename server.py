@@ -245,6 +245,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ipdeep":
                 self._send_json(core.ipdeep_status())
                 return
+            if path == "/api/static-proxy":
+                self._send_json(core.static_switch_state())
+                return
             if path.startswith("/api/"):
                 self._send_json({"error": "unknown endpoint"}, status=404)
                 return
@@ -347,6 +350,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json(result, status=400)
                     return
                 self._send_json(result)
+                return
+            # /api/static-proxy {on: bool} - muse2api 出口开关：走 IPDEEP
+            # 静态住宅链路，还是清空代理直连。
+            if len(parts) == 2 and parts[0] == "api" and parts[1] == "static-proxy":
+                payload = self._read_json()
+                self._send_json(core.set_static_switch(bool(payload.get("on"))))
                 return
             # /api/service/{target}/{action}
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "service":

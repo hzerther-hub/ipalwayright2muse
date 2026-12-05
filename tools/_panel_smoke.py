@@ -423,6 +423,29 @@ def main():
             check("/api/ipdeep rejects a broken paste", exc.code == 400,
                   "code=%s" % exc.code)
 
+    # ---- /api/static-proxy（只读，绝不在冒烟里翻转开关） --------------------
+    try:
+        sw = get("/api/static-proxy")
+    except Exception as exc:  # noqa: BLE001
+        check("/api/static-proxy reachable", False, str(exc)[:80])
+        sw = {}
+    if sw:
+        check("/api/static-proxy reports the switch state",
+              sw.get("supported") is True
+              and isinstance(sw.get("on"), bool)
+              and sw.get("policy") in ("static", "none"),
+              "supported=%s on=%s policy=%s" % (sw.get("supported"),
+                                                sw.get("on"), sw.get("policy")))
+        if sw.get("on"):
+            accs = sw.get("accounts") or []
+            check("/api/static-proxy every enabled account is on the chain",
+                  bool(accs) and all(a.get("aligned") for a in accs),
+                  "aligned=%s" % [a.get("aligned") for a in accs])
+        else:
+            check("/api/static-proxy lists the accounts it would touch",
+                  isinstance(sw.get("accounts"), list),
+                  "accounts=%s" % len(sw.get("accounts") or []))
+
     # ---- /api/status -----------------------------------------------------
     try:
         s = get("/api/status")
