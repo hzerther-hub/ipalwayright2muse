@@ -5,17 +5,22 @@ OpenAI 兼容 API，用来替代按量付费的官方 API。
 
 ```
 services/
-  deepseek2api/     DeepSeek 网页版聊天      —— 接口已确认，对话链路待接
-  chatgpt2api/      ChatGPT                  —— 待抓包，订阅见定价页
-  longcat2api/      LongCat                  —— 待抓包，https://longcat.chat/
-  mistral2api/      Mistral Le Chat          —— 待抓包
-  perplexity2api/   Perplexity              —— 待抓包
-  grok2api/         Grok                    —— 待抓包
-  qwen2api/         通义千问                —— 待抓包
-  kimi2api/         Kimi                    —— 待抓包
-  doubao2api/       豆包                     —— 待抓包
+  deepseek2api/     DeepSeek 网页版聊天      —— 完整实现（部署在仓库外，upstreams.json 登记）
+  chatgpt2api/      ChatGPT                  —— 脚手架：契约已通，对话链路待抓包接上
+  longcat2api/      LongCat                  —— 脚手架：契约已通，图片/视频/对话待接
+  mistral2api/      Mistral Le Chat          —— 脚手架：契约已通，对话链路待抓包接上
+  perplexity2api/   Perplexity              —— 脚手架：契约已通，对话链路待抓包接上
+  grok2api/         Grok                    —— 脚手架：契约已通，对话链路待抓包接上
+  qwen2api/         通义千问                —— 脚手架：契约已通，对话链路待抓包接上
+  kimi2api/         Kimi                     —— 脚手架：契约已通，对话链路待抓包接上
+  doubao2api/       豆包                     —— 脚手架：契约已通，对话链路待抓包接上
+pavo2api/           Pavo                     —— 内部接口勘查完成（endpoints.json / pricing.json），服务未实现
 web2api/            共用框架（契约 / 抓包 / PoW / SSE 映射）
 ```
+
+所有脚手架服务的 `chat_completions` 动约定抛「对话链路还没接上」——
+上游契约（账号池 / API Key / 服务启停 / 出口保证）面板侧已经全部可用，
+缺的只是各家网页接口的抓取与适配。
 
 ## 为什么走网页版
 

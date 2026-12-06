@@ -45,6 +45,17 @@ muse2api 是上游的开源项目（[czg86389-hub/muse2api](https://github.com/c
 管理页 `admin.html` 会被「一键在线升级」里的 `git checkout -f <sha> -- .`
 强制覆盖，任何改动都会在升级时丢失。面板因此完全不碰上游文件。
 
+### 面板不止管 muse2api：泛化为多上游
+
+面板的「服务控制」与侧栏「上游选择器」按 `upstreams.json` 登记的上游工作，
+除 muse2api 外同样可以接管 `deepseek2api`（:18612）等。每个上游一套
+独立的出口策略、账号池与 API Key，切换上游时整套跟随。
+
+`services/` 下还有一整套 `*2api` 服务骨架（chatgpt2api / longcat2api /
+kimi2api / grok2api / qwen2api / doubao2api / mistral2api /
+perplexity2api）——上游契约（账号池 / API Key / 服务启停 / 出口保证）
+全部已接通，对话链路等网页接口抓包后按 `web2api/contract.py` 补齐。
+
 ---
 
 ## 安装与运行
@@ -274,10 +285,10 @@ python tools\start_chain.py --socks-host 1.2.3.4 --socks-port 7085 `
 |---|---|
 | **出口合规** | 实测当前出口 IP / 国家 / 城市 / ASN / 时区；按 Muse 开放地区判定；ipwho.is + proxycheck.io + ip-api + scamalytics + blocklist.de 五源风险评分；静态性校验；muse2api 安全性判定；支持输入任意 IP 手测 |
 | **出口保证** | **硬保证**：muse2api 的浏览器流量必须从你配置的静态住宅节点出去。四步核验 + 常驻看门狗 + 不符即停用账号；开关关闭时整页显示「出口保证已关闭」，不把直连报成故障 |
-| **账号登录** | 在面板里登录 muse.ai 并取回 cookie；多账号各自一套；直接导入账号池 |
+| **账号登录** | 在面板里登录 muse.ai 并取回 cookie；多账号各自一套；直接导入账号池；**邀请额度**卡：不登 Muse 网页直接读周限额、额外额度、邀请码与推荐链接（`invite.py`，10 分钟缓存） |
 | **选点目录** | 供应商静态住宅节点全表，标注 Muse 合规、价格、CIDR，按价格排序 |
 | **跳板状态** | 跳板出口与链路三层健康（中继 → 跳板 → 上游节点），给出是否需要切换的建议；**IPDEEP 上游凭据** 卡片：直接粘贴供应商给的节点信息（两种格式都认），一键写入并重启链路；**muse2api 出口开关**：一键让 muse2api 全部启用账号走 IPDEEP 静态住宅（static 策略），或清空代理直连（none 策略） |
-| **服务控制** | muse2api 与链式中继的启停、PID、端口、启动时间；部署布局校验；接入信息与 API Key 的读取/生成 |
+| **服务控制** | 全部上游（muse2api 与 `upstreams.json` 登记的各家）的启停、PID、端口、启动时间；部署布局校验；接入信息与 API Key 的读取/生成；各上游的充值与购买入口 |
 
 ---
 
@@ -393,12 +404,20 @@ GET  /api/ipdeep                          当前上游节点摘要（凭据打�
 POST /api/ipdeep                          {text, apply} 解析/写入 IPDEEP 节点信息
 GET  /api/static-proxy                    muse2api 出口开关状态（策略 + 各账号对齐情况）
 POST /api/static-proxy                    {on} 打开=账号走 IPDEEP 静态链路（static），关闭=清空代理直连（none）
-POST /api/service/{muse2api|chain}/{start|stop|restart}
+GET  /api/upstreams                       上游清单、各上游出口与供应商链接
+POST /api/invite/refresh                  强制重读 Muse 邀请额度（默认 10 分钟缓存）
+GET  /api/invite                          Muse 周限额 / 额外额度 / 邀请码（邀请码默认打码）
+GET  /api/quota                           Muse 两个额度池的当前读数
+POST /api/service/{target}/{start|stop|restart}
 ```
 
 `POST /api/ipdeep` 的 `text` 是供应商给的那一串（`主机:端口:用户名:密码` 或
 `用户名:密码@主机:端口`）。`apply=false`（默认）只解析、不落盘；`apply=true`
 写入 `data/chain.env` 并重启链式中继，再回传上游是否可达。密码永不出现在响应里。
+
+**多上游的取数方式**：前端每个请求都带 `?upstream=<上游 id>`，后端据此把
+数据指到选中的上游（muse2api / deepseek2api / …）。`/api/service/{target}/…`
+的 `target` 是 `upstreams.json` 登记的全部上游 id（外加 `chain`）。
 
 **除 `/api/ping`、`/api/session`、`/api/unlock` 外，所有端点都需要先解锁。**
 没解锁的请求返回 `401` + `{"locked": true}`。
@@ -439,11 +458,25 @@ access.py            访问验证码闸门：校验、会话、防爆破
 core.py              基础能力 + 配置 + 出口检测 + 服务控制
 guarantee.py         出口保证四步核验 + 浏览器实流 + 看门狗
 login.py             muse.ai 登录（多账号、各自一套 cookie）
+invite.py            Muse 邀请额度直读（周限额 / 额外额度 / 邀请码，CDP 页面读数）
+upstreams.py         多上游注册表：按 upstreams.json 决定数据指到哪个上游
+upstreams.example.json 上游登记的示例（不含本机路径，可入库参照）
 static/index.html    前端（单文件，内联 CSS/JS，无构建步骤）
 lib/
   cdp.py             Chrome DevTools Protocol 客户端（vendored 自 muse2api）
   proxy.py           账号代理中继（vendored 自 muse2api）
   browser.py         Chromium 探测与 CDP 端口
+web2api/             各家网页版 AI 的共用框架（接入新上游的关键）
+  contract.py        上游契约 FastAPI mixin——实现它，面板就能接管这个服务
+  capture.py         内部 API 抓取工具（真实流量捕获）
+  pow.py             DeepSeek PoW 求解（跑官方 wasm）
+  sse.py             各家 SSE → OpenAI chunk 映射
+services/            *2api 服务家族（各自一个目录，共用 web2api 框架）
+  deepseek2api/      DeepSeek 网页版聊天（部署在仓库外，upstreams.json 登记）
+  chatgpt2api/       ChatGPT —— 契约已通，对话链路待抓包接上
+  longcat2api/       LongCat —— 契约已通，图片/视频/对话待接
+  kimi2api/ · grok2api/ · qwen2api/ · doubao2api/ · mistral2api/ · perplexity2api/
+                      脚手架状态：契约已通，对话链路待接
 tools/
   muse_login.py      muse.ai 登录自动化
   chain_proxy.py     链式中继（本地 → 跳板 → 上游 SOCKS5）
