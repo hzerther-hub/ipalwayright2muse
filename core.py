@@ -70,18 +70,12 @@ def _panel_config():
                 values[key.strip().upper()] = val.strip().strip("'\"")
     except OSError:
         pass
-    # 环境变量优先于 panel.env。PANEL_ACCESS_CODE_REQUIRED 是个例外：
-    # 它得能显式关掉闸门，所以空值不覆盖 panel.env 里的设置。
+    # 环境变量优先于 panel.env。
     for key in ("MUSE2API_DIR", "REQUIRED_COUNTRY", "PROXY_VENDOR",
-                "PANEL_BIND_HOST",
-                "PANEL_ACCESS_CODE", "PANEL_ACCESS_CODE_SHA256",
-                "PANEL_LOCK_MODE"):
+                "PANEL_BIND_HOST"):
         env_value = os.environ.get(key, "").strip()
         if env_value:
             values[key] = env_value
-    env_required = os.environ.get("PANEL_ACCESS_CODE_REQUIRED", "").strip()
-    if env_required:
-        values["PANEL_ACCESS_CODE_REQUIRED"] = env_required
     return values
 
 

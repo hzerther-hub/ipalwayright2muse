@@ -4,11 +4,6 @@
 Starts nothing: it expects the panel to already be listening on
 127.0.0.1:18611 and exercises every API endpoint.
 
-The panel is behind an access-code gate, so the test unlocks first. The
-code comes from (in order): the PANEL_ACCESS_CODE environment variable,
-panel.env, or the generated data/access_code.txt. If the gate is turned
-off (PANEL_ACCESS_CODE_REQUIRED=0) the unlock is a no-op.
-
     python tools/_panel_smoke.py
 """
 import json
@@ -16,7 +11,6 @@ import os
 import sys
 import urllib.error
 import urllib.request
-from http.cookiejar import CookieJar
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -25,86 +19,17 @@ BASE = "http://127.0.0.1:18611"
 
 FAILURES = []
 
-# 一个带 cookie 的 opener：解锁成功后拿到的会话 cookie 必须带着走，
-# 否则后面的请求全会被闸门挡下。
-_COOKIES = CookieJar()
-_OPENER = urllib.request.build_opener(
-    urllib.request.HTTPCookieProcessor(_COOKIES))
-
-
-def _access_code():
-    """找得到就返回访问验证码，找不到返回空串。"""
-    code = os.environ.get("PANEL_ACCESS_CODE", "").strip()
-    if code:
-        return code
-    try:
-        with open(os.path.join(REPO, "panel.env"), encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if line.startswith("PANEL_ACCESS_CODE="):
-                    return line.split("=", 1)[1].strip().strip("'\"")
-    except OSError:
-        pass
-    try:
-        with open(os.path.join(REPO, "data", "access_code.txt"),
-                  encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if line.startswith("code="):
-                    return line.split("=", 1)[1].strip()
-    except OSError:
-        pass
-    return ""
-
-
-def unlock():
-    """Unlock the gate if it is on. Returns (ok, message)."""
-    try:
-        req = urllib.request.Request(BASE + "/api/session",
-                                     headers={"User-Agent": "panel-smoke"})
-        with _OPENER.open(req, timeout=20) as resp:
-            session = json.loads(resp.read().decode("utf-8", "replace"))
-    except Exception as exc:  # noqa: BLE001
-        return False, "读不到 /api/session：%s" % exc
-    if not session.get("required"):
-        return True, "闸门未启用"
-    if session.get("unlocked"):
-        return True, "已经是解锁状态"
-    code = _access_code()
-    if not code:
-        return False, ("闸门开着，但找不到验证码。"
-                       "设 PANEL_ACCESS_CODE 或写进 panel.env / "
-                       "data/access_code.txt")
-    payload = json.dumps({"code": code}).encode("utf-8")
-    req = urllib.request.Request(
-        BASE + "/api/unlock", data=payload,
-        headers={"User-Agent": "panel-smoke", "Content-Type": "application/json"},
-        method="POST")
-    try:
-        with _OPENER.open(req, timeout=20) as resp:
-            body = json.loads(resp.read().decode("utf-8", "replace"))
-        return bool(body.get("ok")), body.get("message") or ""
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", "replace")[:160]
-        except Exception:  # noqa: BLE001
-            pass
-        return False, "解锁失败 HTTP %s %s" % (exc.code, detail)
-    except Exception as exc:  # noqa: BLE001
-        return False, "解锁失败：%s" % exc
-
 
 def get(path, timeout=90):
     req = urllib.request.Request(BASE + path, headers={"User-Agent": "panel-smoke"})
-    with _OPENER.open(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", "replace"))
 
 
 def post(path, timeout=90):
     req = urllib.request.Request(BASE + path, data=b"",
                                  headers={"User-Agent": "panel-smoke"}, method="POST")
-    with _OPENER.open(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", "replace"))
 
 
@@ -113,7 +38,7 @@ def post_json(path, payload, timeout=90):
         BASE + path, data=json.dumps(payload).encode("utf-8"),
         headers={"User-Agent": "panel-smoke", "Content-Type": "application/json"},
         method="POST")
-    with _OPENER.open(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", "replace"))
 
 
@@ -126,28 +51,6 @@ def check(name, cond, detail=""):
 
 def main():
     print("panel smoke test -> %s\n" % BASE)
-
-    # ---- 访问闸门 --------------------------------------------------------
-    ok, message = unlock()
-    check("access gate unlocked", ok, message)
-    if not ok:
-        print("\n%d checks failed" % len(FAILURES))
-        for name in FAILURES:
-            print("   - %s" % name)
-        return 1
-
-    # 闸门开着的时候，一个没有 cookie 的请求必须被挡下来。
-    try:
-        with urllib.request.urlopen(
-                urllib.request.Request(BASE + "/api/exit",
-                                       headers={"User-Agent": "panel-smoke"}),
-                timeout=20) as resp:
-            gated = resp.status == 401
-    except urllib.error.HTTPError as exc:
-        gated = exc.code == 401
-    except Exception:  # noqa: BLE001
-        gated = False
-    check("gate refuses a session without a cookie", gated)
 
     # ---- /api/exit -------------------------------------------------------
     try:

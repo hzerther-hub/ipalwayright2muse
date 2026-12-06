@@ -315,28 +315,6 @@ def chain_port():
         return CHAIN_PORT
 
 
-def _access_code():
-    """面板的访问验证码（硬闸门模式要用来启动面板）。
-
-    先看 panel.env / 环境变量里的明文，再看自动生成的那份
-    （data/access_code.txt）。都拿不到就返回空——面板会自己在启动时
-    生成一个并打印出来。
-    """
-    code = _panel_env_value("PANEL_ACCESS_CODE", "")
-    if code:
-        return code.strip()
-    try:
-        with open(os.path.join(REPO, "data", "access_code.txt"),
-                  encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if line.startswith("code="):
-                    return line.split("=", 1)[1].strip()
-    except OSError:
-        pass
-    return ""
-
-
 def _port_from_app(path):
     """从 app.py 里读 ``PORT", "18613"`` 这种默认值。"""
     try:
@@ -394,20 +372,11 @@ def manifest(host=DEFAULT_HOST):
     })
 
     # --- 面板自己
-    panel_cmd = [sys.executable, os.path.join(REPO, "server.py")]
-    # 硬闸门模式：面板启动前必须拿到验证码。验证码走**环境变量**传，
-    # 不走命令行——命令行参数在任务管理器 / wmic 里谁都看得到，
-    # 那等于把闸门的钥匙挂在门口。
-    panel_env = None
-    code = _access_code()
-    if code:
-        panel_env = dict(os.environ)
-        panel_env["PANEL_ACCESS_CODE_INPUT"] = code
     services.append({
         "name": "panel", "port": PANEL_PORT, "kind": "python",
-        "cwd": REPO, "cmd": panel_cmd, "env": panel_env,
-        # 探活用 /api/ping：它不给数据，所以锁着也能探活（/api/status 要
-        # 汇总所有上游，又慢又需要先解锁，不能拿来当健康检查）。
+        "cwd": REPO, "cmd": [sys.executable, os.path.join(REPO, "server.py")],
+        # 探活用 /api/ping：它不给数据，任何状态都能探活；
+        # /api/status 要汇总所有上游，又慢。
         "health": "/api/ping", "note": "静态出口 IP 面板（控制面）",
     })
 
